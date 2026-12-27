@@ -18,7 +18,7 @@ package's flux_to_psd at that local energy). Because E(L) sweeps a wide range,
 you need MagEIS + REPT FEDU (pitch-angle-resolved, Level-3) merged onto one
 energy axis -- see :mod:`radbelt1d.data_loader.rbsp_fedu` for loading that
 data (either from local files or downloaded on demand); this module only
-consumes the merged ``dict(doy, L, energy, flux)`` it produces.
+consumes the merged ``dict(doy, L_star, energy, flux)`` it produces.
 """
 
 import numpy as np

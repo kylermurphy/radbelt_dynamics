@@ -113,8 +113,9 @@ class BrautigamAlbert:
 class Ozeke:
     """Ozeke et al. (2014) D_LL from combined electric and magnetic ULF fields.
 
-    ``D_LL^E = 2.16e-8  10^(0.71 Kp) L^6``,
-    ``D_LL^B = 6.62e-13 10^(0.43 Kp) L^8``  [day^-1]. Reads ``drivers['Kp']``.
+    ``D_LL^E = 2.16e-8  L^6 10^(0.217 L + 0.461 Kp)``,
+    ``D_LL^B = 6.62e-13 L^8 10^(-0.0327 L^2 + 0.625 L - 0.0108 Kp^2 + 0.499 Kp)``
+    [day^-1] (Ozeke et al. 2014, Eqs. 23 and 20). Reads ``drivers['Kp']``.
     Components toggle independently.
     """
 
@@ -127,9 +128,10 @@ class Ozeke:
         Kp = require_driver(drivers, "Kp", self.name)
         total = np.zeros_like(L)
         if self.include_electric:
-            total = total + 2.16e-8 * 10.0 ** (0.71 * Kp) * L ** 6
+            total = total + 2.16e-8 * L ** 6 * 10.0 ** (0.217 * L + 0.461 * Kp)
         if self.include_magnetic:
-            total = total + 6.62e-13 * 10.0 ** (0.43 * Kp) * L ** 8
+            total = total + 6.62e-13 * L ** 8 * 10.0 ** (
+                -0.0327 * L ** 2 + 0.625 * L - 0.0108 * Kp ** 2 + 0.499 * Kp)
         return total
 
 

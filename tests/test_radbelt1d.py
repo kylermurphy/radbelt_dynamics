@@ -173,6 +173,20 @@ def test_ozeke_component_toggles():
     assert np.all(Ozeke(include_electric=False, include_magnetic=False)(L, d) == 0.0)
 
 
+@pytest.mark.parametrize("L, Kp, d_e, d_b", [
+    # Worked out separately from Ozeke et al. (2014), Eqs. 23 (E) and 20 (B).
+    (4.0, 1.0, 1.88718e-3, 1.26572e-5),
+    (5.0, 3.0, 9.91457e-2, 1.31801e-3),
+    (6.6, 6.0, 2.81785e+1, 4.81945e-1),
+])
+def test_ozeke_matches_published_values(L, Kp, d_e, d_b):
+    L, d = np.array([L]), {"Kp": Kp}
+    np.testing.assert_allclose(
+        Ozeke(include_magnetic=False)(L, d), d_e, rtol=1e-4)
+    np.testing.assert_allclose(
+        Ozeke(include_electric=False)(L, d), d_b, rtol=1e-4)
+
+
 def test_dll_string_aliases_resolve():
     assert isinstance(get_dll_model("brautigam_albert"), BrautigamAlbert)
     assert isinstance(get_dll_model("ozeke"), Ozeke)

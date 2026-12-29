@@ -492,12 +492,17 @@ see [`notebooks/`](notebooks/):
   a loader for a new mission (THEMIS-D): a table for converting energy flux
   and other units to particle flux, computing `L*`, checking against the Van
   Allen Probes, and combining the two.
+- [`07_compare_model_choices.ipynb`](notebooks/07_compare_model_choices.ipynb) —
+  every combination of three loss settings, three magnetopause limits and three
+  `D_LL` models, with the errors side by side: which choice matters most, how the
+  choices interact, and why the lowest error can be right for the wrong reason.
 
 All notebooks use real data for September 2017 and need network access on the
 first run. They share one cache, `data_cache/` (described above), so the
 roughly 3 GB of Van Allen Probes files are downloaded once. They need the
 `rbsp` extra. `05` also needs `goes`, and `06` needs SpacePy. Sections 7 and 8 of `05` use
-SpacePy too, and take about 25 minutes the first time.
+SpacePy too, and take about 25 minutes the first time. `07` needs `goes`, `sweep`
+and `lstar`, and shares that calculation with `05`.
 For a fully self-contained,
 no-network version of the parallel-sweep mechanics (synthetic FEDU/drivers),
 see [`examples/run_parallel_sweep.py`](examples/run_parallel_sweep.py) below.

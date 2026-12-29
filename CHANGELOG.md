@@ -19,6 +19,11 @@ results as 2.2.0.
 - **GOES L* in T01S**: `download_goes_range(..., lstar="T01S", omni=omni)`.
 - `examples/goes_drift_shell.py`, which makes the table and figures in the README.
 - Sections 7 and 8 of `notebooks/05_goes_boundary.ipynb`.
+- `notebooks/07_compare_model_choices.ipynb`: 27 combinations of losses, magnetopause
+  limit and `D_LL` model at four `mu`, with three outer boundaries (324 runs). For
+  September 2017 the loss model changes the error most. The best `D_LL` model depends
+  on the losses and the boundary. Runs with no losses score well for the wrong reason:
+  they probably hide the missing chorus acceleration.
 - An `lstar` install extra, for SpacePy.
 
 ### Why, and what it showed

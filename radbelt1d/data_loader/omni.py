@@ -289,15 +289,29 @@ class OMNIData:
             out["Sym_H"] = self._interp("dst")
         return out
 
-    def driver_arrays(self, use_dst_as_sym_h: bool = True
+    @property
+    def doy_start(self) -> float:
+        """Day of year of ``epoch`` (1.0 = 1 January 00:00 UTC)."""
+        epoch = self.epoch.replace(tzinfo=None)
+        return ((epoch - datetime(epoch.year, 1, 1)).total_seconds()
+                / 86400.0 + 1.0)
+
+    def driver_arrays(self, use_dst_as_sym_h: bool = True, *,
+                      time_axis: str = "elapsed"
                       ) -> dict[str, tuple[NDArray, NDArray]]:
-        """Build ``{name: (t_days, values)}`` -- the raw-array form used by
-        :func:`radbelt1d.sweep.run_mu_sweep`'s ``driver_data=`` argument.
+        """Build ``{name: (time, values)}``, the drivers as raw arrays.
+
+        ``time_axis="elapsed"`` (default) gives days since ``epoch``.
+        ``time_axis="doy"`` gives day of year, which is what
+        :func:`radbelt1d.sweep.run_mu_sweep` needs for ``driver_data=``.
         """
-        out = {name: (self.t_days, self.fields[field_name])
+        if time_axis not in ("elapsed", "doy"):
+            raise ValueError("time_axis must be 'elapsed' or 'doy'")
+        t = self.t_days + (self.doy_start if time_axis == "doy" else 0.0)
+        out = {name: (t, self.fields[field_name])
                for name, field_name in _DRIVER_FIELD_MAP.items()}
         if use_dst_as_sym_h:
-            out["Sym_H"] = (self.t_days, self.fields["dst"])
+            out["Sym_H"] = (t, self.fields["dst"])
         return out
 
     @classmethod

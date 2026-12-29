@@ -237,3 +237,27 @@ def test_fetch_cached_stale_falls_back_on_network_error(tmp_path, monkeypatch):
     result = fetch_cached("http://example.invalid/data", cache_path,
                           cache_hours=1.0, binary=False)
     assert result == "stale content"
+
+
+# ---------------------------------------------------------------------------
+# Driver time axes
+# ---------------------------------------------------------------------------
+
+def test_omnidata_driver_arrays_day_of_year_axis():
+    omni = _make_omni_data()
+    omni.epoch = datetime(2017, 9, 1, tzinfo=_tz.utc)
+    assert omni.doy_start == 244.0
+    elapsed, _ = omni.driver_arrays()["Kp"]
+    doy, _ = omni.driver_arrays(time_axis="doy")["Kp"]
+    np.testing.assert_allclose(doy - elapsed, 244.0)
+    with pytest.raises(ValueError):
+        omni.driver_arrays(time_axis="hours")
+
+
+def test_sweep_rejects_drivers_on_the_wrong_time_axis():
+    """Elapsed days used to be clamped to the last value without a warning."""
+    from radbelt1d import run_mu_sweep
+    with pytest.raises(ValueError, match="day of year"):
+        run_mu_sweep({}, [500.0], {"Kp": (np.arange(30.0), np.ones(30))},
+                     ["ozeke"], solver_kw={}, boundary_L=5.5, t_total=30.0,
+                     doy_start=244.0, epoch=None)

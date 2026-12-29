@@ -92,6 +92,9 @@ def run_mu_sweep(fedu, mu_list, driver_data, models, *,
         ``{name: (doy_array, value_array)}`` for every driver the models need,
         e.g. ``{"Kp": (kp_doy, kp), "Sym_H": (omni_doy, symh), ...}``. The raw
         arrays are picklable; the interpolators are rebuilt inside each worker.
+        Times are **day of year**, like ``fedu["doy"]``: with OMNI data use
+        ``omni.driver_arrays(time_axis="doy")``. A driver that does not
+        overlap the run raises ``ValueError``.
     models : list of str
         D_LL model keys: any of ``"ozeke"``, ``"brautigam_albert"``,
         ``"murphy_2023"``.
@@ -130,6 +133,14 @@ def run_mu_sweep(fedu, mu_list, driver_data, models, *,
     if unknown:
         raise ValueError(f"unknown model keys {sorted(unknown)}; "
                          f"choose from {sorted(_MODEL_CTORS)}")
+
+    for name, (doy, _) in driver_data.items():
+        if np.max(doy) < doy_start or np.min(doy) > doy_start + t_total:
+            raise ValueError(
+                f"driver '{name}' covers days {np.min(doy):.1f} to "
+                f"{np.max(doy):.1f}, outside the run (day of year "
+                f"{doy_start:.1f} to {doy_start + t_total:.1f}). Times must be "
+                f"day of year; use OMNIData.driver_arrays(time_axis='doy').")
 
     L_grid = np.linspace(solver_kw["L_min"], solver_kw["L_max"], solver_kw["N_L"])
     mu_list = list(mu_list)

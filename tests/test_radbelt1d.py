@@ -394,11 +394,14 @@ def test_flux_to_psd_roundtrip():
 
 
 def test_flux_to_psd_physical_values():
-    """At 2 MeV, p = m_e c sqrt(gamma^2-1) ≈ 1.919 MeV/c; f = j / (p^2 * 1 MeV)."""
+    """At 2 MeV, p = m_e c sqrt(gamma^2-1) ≈ 2.458 MeV/c; f = j / (c p^2 * 1 MeV).
+
+    The unit (c/MeV/cm)^3 needs the speed of light in cm/s.
+    """
     gamma = 1.0 + 2.0 / 0.511
     p = 0.511 * np.sqrt(gamma ** 2 - 1.0)
     j = np.array([1000.0])
-    expected = 1000.0 / (p ** 2 * 1.0)
+    expected = 1000.0 / (2.99792458e10 * p ** 2 * 1.0)
     np.testing.assert_allclose(flux_to_psd(j, E_MeV=2.0), expected, rtol=1e-10)
 
 
@@ -426,8 +429,24 @@ def test_timeseries_smooth_reduces_variance():
     t = np.linspace(0, 5, 200)
     psd = 1e-4 + 1e-5 * rng.standard_normal(200)
     ts = TimeSeries(t, psd, datetime(2020, 1, 1, tzinfo=_tz.utc))
-    smoothed = ts.smooth(window_hours=1.0)
+    smoothed = ts.smooth(window_hours=3.0)      # samples are 0.6 h apart
     assert smoothed.psd.std() < psd.std()
+
+
+def test_timeseries_smooth_keeps_a_constant_series_constant():
+    """The ends used to be padded with zeros, which halved them."""
+    t = np.linspace(0, 5, 200)
+    ts = TimeSeries(t, np.ones(200), datetime(2020, 1, 1, tzinfo=_tz.utc))
+    np.testing.assert_allclose(ts.smooth(window_hours=6.0).psd, 1.0)
+
+
+def test_timeseries_smooth_window_is_in_hours_for_uneven_samples():
+    """Two tight pairs of crossings 9 h apart must not be mixed at 3 h."""
+    t = np.array([0.0, 0.5, 9.0, 9.5]) / 24.0
+    ts = TimeSeries(t, np.array([1.0, 3.0, 10.0, 30.0]),
+                    datetime(2020, 1, 1, tzinfo=_tz.utc))
+    np.testing.assert_allclose(ts.smooth(window_hours=3.0).psd,
+                               [2.0, 2.0, 20.0, 20.0])
 
 
 def test_map_to_solver_boundary_direct():

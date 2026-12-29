@@ -53,6 +53,7 @@ import numpy as np
 
 from ..boundary import L_GEO
 from ..spacecraft import SpacecraftFlux
+from ..units import energy_to_MeV, to_differential_flux
 from ._cache import default_cache_dir
 from ._http import fetch_cached
 
@@ -63,6 +64,12 @@ _FILL = -9990.0                     # fills are -9999 (energy) and -1e31 (flux)
 
 #: GOES-16 was tested at 89.5 W and reached 75.2 W in mid December 2017.
 _GOES16_AT_EAST = datetime(2017, 12, 11)
+
+
+def _units(nc, name, default):
+    """Units text stored with a netCDF variable, or *default* if none."""
+    text = nc[name].attrs.get("units", default)
+    return text.decode() if isinstance(text, bytes) else str(text)
 
 
 def read_goes_mps_file(path: Union[str, Path], telescope: int = 4) -> dict:
@@ -82,14 +89,16 @@ def read_goes_mps_file(path: Union[str, Path], telescope: int = 4) -> dict:
     k = telescope - 1
     with h5py.File(path, "r") as nc:
         seconds = nc["time"][:]
-        energy = nc["DiffElectronEffectiveEnergy"][k].astype(float)
+        energy = energy_to_MeV(nc["DiffElectronEffectiveEnergy"][k],
+                               _units(nc, "DiffElectronEffectiveEnergy", "keV"))
+        units = _units(nc, "AvgDiffElectronFlux", "electrons/(cm^2 sr keV s)")
         flux = nc["AvgDiffElectronFlux"][:, k].astype(float)
         samples = nc["DiffElectronValidL1bSamplesInAvg"][:, k].astype(float)
         flagged = nc["DiffElectronDQFerrSum"][:, k] > 0
     flux[(flux < _FILL) | flagged | (samples <= 0)] = np.nan
     return dict(time=_EPOCH + np.round(seconds).astype("timedelta64[s]"),
-                energy=energy / 1000.0,         # keV -> MeV
-                flux=flux * 1000.0,             # per keV -> per MeV
+                energy=energy,
+                flux=to_differential_flux(flux, energy, units),     # per MeV
                 samples=np.where(np.isfinite(flux), samples, 0.0))
 
 

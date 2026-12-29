@@ -52,6 +52,9 @@ def fake_cdf(tmp_path, monkeypatch):
         def varget(self, name):
             return data[name].copy()
 
+        def varattsget(self, name):
+            return {}               # no UNITS: the loaders use their default
+
     def to_datetime(epoch):
         return (np.datetime64("2017-09-01T00:00:00")
                 + (epoch * 86400).astype("timedelta64[s]"))

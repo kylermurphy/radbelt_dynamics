@@ -34,6 +34,25 @@ Format, confirmed directly (not just from documentation) against real
     FEDU shape (time, alpha, energy); both have an exact 90-deg alpha bin.
     MagEIS: FEDU_CORR, energy in keV, flux per keV  -> converted to MeV here.
     REPT  : FEDU,      energy in MeV, flux per MeV.
+    Both are differential particle flux, 1 / (cm^2 s sr energy). The units are
+    read from each file (see :mod:`radbelt1d.units`), not assumed.
+
+Channels that are left out
+--------------------------
+* **MagEIS above 3 MeV** (centroids near 3.5 and 4.0 MeV). Fewer than 20% of
+  their samples have enough signal, and they read several times below REPT. The
+  ECT team's merged product drops them too (Boyd et al., 2019).
+* **REPT 15.2 and 20 MeV.** These are *integral* channels, in 1 / (cm^2 s sr),
+  although the Level-3 file states one differential unit for all twelve.
+* **REPT 1.8 MeV below L* = 2.8**, where the provider says it is not valid.
+
+All electron channels below L of about 2.5 may be contaminated by inner-belt
+protons. The provider advises only qualitative use there; nothing is removed.
+
+Boyd, A. J., et al. (2019). RBSP-ECT combined spin-averaged electron flux data
+product. JGR Space Physics, doi:10.1029/2019JA026733.
+REPT caveats:
+https://rbsp-ect.newmexicoconsortium.org/science/DataQualityCaveatsREPT.php
 
 One real-data wrinkle this loader handles that a naive reading of the
 format wouldn't catch: MagEIS's ``FEDU_Energy`` is **time-varying**
@@ -67,11 +86,19 @@ from typing import Iterable, Optional, Union
 import numpy as np
 
 from ..spacecraft import SpacecraftFlux, combine, regrid_energy
+from ..units import energy_to_MeV, to_differential_flux
 from ._cache import default_cache_dir
 from ._http import fetch_cached
 
 #: REPT bins are left empty where REPT has no sample this close (days).
 _MAX_GAP_DAYS = 0.5 / 24.0
+
+#: MagEIS channels above this energy (MeV) are not used (Boyd et al., 2019).
+_MAGEIS_MAX_MEV = 3.0
+#: REPT channels from this energy (MeV) up are integral, not differential.
+REPT_INTEGRAL_FROM_MEV = 15.0
+#: REPT channels below this energy (MeV) are not valid inside L* = 2.8.
+_REPT_LOWEST_MEV, _REPT_LOWEST_L = 2.0, 2.8
 
 _FILL = -1e30          # CDF fill is ~-1e31; treat anything this negative as bad
 
@@ -98,6 +125,12 @@ def _select_representative_energy(energy: np.ndarray) -> np.ndarray:
     return energy[int(np.argmax(listed.sum(axis=1)))]
 
 
+def _units(cdf, name, default):
+    """Units text stored with a CDF variable, or *default* if it has none."""
+    text = cdf.varattsget(name).get("UNITS", "")
+    return text if str(text).strip() else default
+
+
 def _load_fedu_file(path, fedu_var, energy_unit, year):
     """One L3 file -> dict(doy[N], L_star[N], energy[nE] MeV, flux[N,nE] at 90 deg)."""
     import cdflib
@@ -112,12 +145,13 @@ def _load_fedu_file(path, fedu_var, energy_unit, year):
         # A few records list their channels in another order.
         with np.errstate(invalid="ignore", divide="ignore"):
             spec = np.where(np.abs(all_energy / energy - 1.0) < 0.2, spec, np.nan)
-    if energy_unit.lower() == "kev":
-        energy = energy / 1000.0
-        spec = spec * 1000.0                                # per-keV -> per-MeV
     egood = np.isfinite(energy) & (energy > 0)
     energy, spec = energy[egood], spec[:, egood]
     spec = np.where(spec > _FILL, spec, np.nan)             # mask fill in flux
+    # Trust the file's own units; *energy_unit* is for files that state none.
+    energy = energy_to_MeV(energy, _units(cdf, "FEDU_Energy", energy_unit))
+    spec = to_differential_flux(
+        spec, energy, _units(cdf, fedu_var, f"1/(cm^2 s sr {energy_unit})"))
     t = np.asarray(cdflib.cdfepoch.to_datetime(cdf.varget("Epoch")),
                    dtype="datetime64[s]")
     ref = np.datetime64(f"{year:04d}-01-01T00:00:00")
@@ -190,6 +224,11 @@ def load_rbsp_fedu(mageis_glob, rept_glob, year, prefer="mageis",
     mag = _load_instrument(mageis_glob, "FEDU_CORR", "keV", year)
     rep = _load_instrument(rept_glob,   "FEDU",      "MeV", year)
 
+    keep = mag["energy"] < _MAGEIS_MAX_MEV
+    mag["energy"], mag["flux"] = mag["energy"][keep], mag["flux"][:, keep]
+    keep = rep["energy"] < REPT_INTEGRAL_FROM_MEV
+    rep["energy"], rep["flux"] = rep["energy"][keep], rep["flux"][:, keep]
+
     # trim MagEIS's unreliable top bins, then set the crossover energy
     mag["energy"], mag["flux"] = _drop_bad_top_bins(mag["energy"], mag["flux"])
     if prefer == "mageis":
@@ -213,11 +252,15 @@ def load_rbsp_fedu(mageis_glob, rept_glob, year, prefer="mageis",
                      np.abs(base_doy - add_doy[k])) > _MAX_GAP_DAYS
     for j in range(add_e.size):
         col = add_flux[:, j]
-        g = np.isfinite(col) & (col > 0)
+        # Zero means no counts. Leaving zeros out would fill the slot region
+        # with values interpolated between the few samples that had counts.
+        g = np.isfinite(col) & (col >= 0)
         if g.sum() >= 2:
             add_on_base[:, j] = np.interp(base_doy, add_doy[g], col[g],
                                           left=np.nan, right=np.nan)
     add_on_base[far] = np.nan
+    add_on_base[np.ix_(base_L_star < _REPT_LOWEST_L,
+                       add_e < _REPT_LOWEST_MEV)] = np.nan
 
     energy = np.concatenate([lo_e, add_e])
     flux = np.concatenate([lo_f, add_on_base], axis=1)

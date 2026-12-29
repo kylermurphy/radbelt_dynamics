@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "radbelt1d"
-version = "2.1.0"
+version = "2.2.0"
 description = "1D Fokker-Planck radial diffusion model for Earth's radiation belts, with a plug-and-play, driver-based D_LL interface."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -38,7 +38,7 @@ classifiers = [
 dependencies = [
     "numpy>=1.21",
     "scipy>=1.7",
-    "matplotlib>=3.5",
+    "matplotlib>=3.7",
 ]
 
 [project.optional-dependencies]
@@ -47,8 +47,9 @@ dev = ["pytest>=7.0"]
 rbsp = ["cdflib>=1.0"]
 # Real-time GOES boundary conditions (radbelt1d.data_loader.goes) and faster
 # downloads generally (radbelt1d.data_loader.omni/rbsp_fedu fall back to
-# urllib without it).
-goes = ["requests>=2.0"]
+# urllib without it). h5py reads the archived GOES files
+# (radbelt1d.data_loader.goes_archive).
+goes = ["requests>=2.0", "h5py>=3.0"]
 # Parallel mu sweeps (radbelt1d.sweep).
 sweep = ["joblib>=1.0"]
 

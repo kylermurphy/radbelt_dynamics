@@ -1,0 +1,92 @@
+# Changelog
+
+What changed, why, and how it was checked. Newest first.
+
+## 2.2.0 (unreleased)
+
+**Results change with this version.** Every absolute PSD value is 2.998e10 times
+smaller (a units fix), and runs that start from Van Allen Probes data change
+because of the MagEIS fix below. Colour limits and thresholds written for
+earlier versions need updating.
+
+### Added
+
+- **Plotting** (`radbelt1d.viz`). About 20 functions: PSD maps with the
+  magnetopause and plasmapause drawn on them, observations, model beside data
+  with their ratio, profiles, time series, skill scores, drivers, boundaries,
+  loss rate against `mu` and energy, loss and `D_LL` through a run, and whole
+  sweeps. One-panel functions accept `ax=`.
+- **Comparison and skill scores** (`radbelt1d.metrics`). `compare()` matches a run
+  with spacecraft data in 3 h by 0.1 L* cells. Scores are median symmetric
+  accuracy, signed bias, correlation, prediction efficiency and the fraction
+  within a factor of 2, overall and by L*. `persistence()` gives a baseline.
+- **Energy-dependent electron lifetimes** (`radbelt1d.losses`). Chorus from Gu et
+  al. (2012) outside the plasmapause and hiss from Orlova et al. (2016) inside.
+  Use `EnergyDependentLoss(mu)`, or `loss_model="energy"` in `run_mu_sweep`. The
+  default is unchanged.
+- **Common spacecraft format** (`radbelt1d.spacecraft.SpacecraftFlux`) with
+  `combine()`. It is still a dict, so existing code works.
+- **Van Allen Probe A**: `download_rbsp_fedu_range(..., probe="a" | "b" | "ab")`.
+  The default is still probe B.
+- **Archived GOES-16 to GOES-19** (`radbelt1d.data_loader.goes_archive`), and
+  `run_mu_sweep(..., boundary_fedu=)` to take the boundary from it.
+- `fixed_mu_boundary`, `sweep_result`, `magnetopause_limit`, `shue_standoff`. The
+  solver's result now includes `"drivers"`.
+- `examples/september_2017.py`: a real storm from data to scores and figures.
+
+### Fixed
+
+- **False dropouts in Van Allen Probes PSD.** The loader took the first record of
+  each day as the MagEIS energy grid. Some days start with a record that lists
+  only 7 or 14 of the 21 channels, and the rest were then dropped for the whole
+  day. PSD was interpolated across the missing energies, up to about 60 times
+  too low at `mu` = 1000 MeV/G. This hit 7 of the 33 days from 2017-08-30 to
+  2017-10-01 (31 August; 2, 3, 5, 6, 12 and 29 September), including the day
+  that supplies the initial condition in both notebooks.
+- **PSD units.** `flux_to_psd` left out the factor `1/c`, so values were not in
+  the (c/MeV/cm)^3 they were labelled with. Ratios and profile shapes were not
+  affected.
+- **Boundary smoothing** averaged a fixed number of samples, not hours, and halved
+  the first and last values. It is now a window in time.
+- **Sweep driver times.** `OMNIData.driver_arrays()` counts days from the start
+  but `run_mu_sweep` needs day of year. Passing one to the other silently froze
+  every driver at its last value. Use `driver_arrays(time_axis="doy")`; a driver
+  that misses the run now raises an error.
+- REPT flux is no longer interpolated across a missing day.
+- Plots: PSD that is exactly zero is drawn grey and no longer stretches the colour
+  scale to 1e-20.
+- Downloads are retried after a dropped connection, and an empty directory listing
+  is no longer cached. `OMNIData` can be pickled.
+
+### Changed
+
+- `fedu_psd_at_mu` is about 40 times faster, with the same values.
+- `matplotlib>=3.7` is required. The `goes` extra now includes `h5py`.
+- Both notebooks were rerun with the fixes and use the new plots.
+
+### How it was checked
+
+- Unit tests for every item above; none need the network.
+- Lifetimes: hiss matches the `rbamlib` package. Chorus is 57.6 times longer than
+  in `rbamlib` 26.2, whose Kp scaling appears to have a misplaced factor; ours
+  matches the wave amplitudes printed in arXiv:1909.08615, Table 1.
+- GOES-16 against Van Allen Probe B at neighbouring L* (6.0 and 5.5 to 5.7) in
+  September 2017: median PSD within a factor of about 3 for `mu` 500 to 4000.
+- Probes A and B on 2017-09-01: initial conditions within a factor of 1.5.
+- September 2017 runs, scores in the README.
+
+### Known limits
+
+- With a boundary at L* 6.6, sharp zeros from magnetopause shadowing make the
+  Crank-Nicolson scheme ring for a few hours at very high Kp. On 1-12 September
+  it changed later PSD by about 4% or less at `dt_hours=0.5`, and up to 21% at
+  1.0, compared with 0.01.
+- The Kp-only shadowing limit looks too severe for this storm; see the README.
+- Chorus lifetimes are held at their 2 MeV value above 2 MeV. EMIC waves and local
+  acceleration are not modelled.
+- GOES L* is set to 6.6 by default. Field models put it between 4.75 and 6.65
+  during 6-8 September 2017.
+
+## 2.1.0
+
+Baseline for this changelog.

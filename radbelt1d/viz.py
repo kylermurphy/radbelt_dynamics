@@ -673,7 +673,7 @@ def plot_sweep(by_mu: Mapping, *, data=None, clim: Optional[Mapping] = None,
             if ax in axes[0]:
                 ax.set_title(key, fontsize=10)
         E = fixed_mu_energy(np.array([L[0], L[-1]]), mu)
-        row[0].set_ylabel(f"mu = {mu:g} MeV/G\n{E[1]:.1f} to {E[0]:.1f} MeV\nL*")
+        row[0].set_ylabel(f"mu = {mu:.4g} MeV/G\n{E[1]:.1f} to {E[0]:.1f} MeV\nL*")
         fig.colorbar(pcm, ax=list(row), label=_PSD_LABEL, pad=0.01, extend="both")
     for ax in axes[-1]:
         _time_axis(ax, epoch, maxticks=5)

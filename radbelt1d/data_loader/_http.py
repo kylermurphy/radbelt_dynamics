@@ -44,8 +44,9 @@ def _get(url: str, binary: bool, timeout: float) -> Union[str, bytes]:
                 raw = r.read()
             return raw if binary else raw.decode()
         except OSError as exc:      # includes every requests and urllib error
-            status = getattr(getattr(exc, "response", None), "status_code",
-                             getattr(exc, "code", None))
+            status = (exc.code if hasattr(exc, "code") else      # urllib
+                      getattr(getattr(exc, "response", None), "status_code",
+                              None))
             if pause is None or (status is not None and status < 500):
                 raise
             time.sleep(pause)

@@ -140,7 +140,8 @@ def test_colour_limits_ignore_shadowed_zeros(run):
 def test_psd_map_masks_zeros_and_marks_the_magnetopause(run):
     ax = rb.plot_psd_map(run, magnetopause=True, plasmapause=True, epoch=EPOCH)
     mesh = next(c for c in ax.collections if isinstance(c, QuadMesh))
-    assert np.array_equal(np.ma.getmaskarray(mesh.get_array()), run["f"].T <= 0)
+    hidden = np.ma.getmaskarray(mesh.get_array()).ravel()   # 1-D before mpl 3.8
+    assert np.array_equal(hidden, (run["f"].T <= 0).ravel())
     limit = next(ln for ln in ax.lines if "shadowing" in ln.get_label())
     assert limit.get_ydata().min() == 6.0           # Kp = 8
     assert ax.get_ylim()[1] == 11.0

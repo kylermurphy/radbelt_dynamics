@@ -4,7 +4,7 @@ message: >-
   If archived on Zenodo, prefer citing the specific version DOI shown there.
 title: radbelt1d
 type: software
-version: 2.1.0
+version: 2.2.0
 # Update to the actual tag/release date when this version is archived on Zenodo.
 date-released: "2026-08-02"
 repository-code: "https://github.com/jonnyrae/radbelt_dynamics"

@@ -100,7 +100,7 @@ try:  # single source of truth is pyproject.toml; resolved once installed
     from importlib.metadata import version as _version, PackageNotFoundError as _PNF
     __version__ = _version("radbelt1d")
 except _PNF:  # running from a source tree without installation
-    __version__ = "2.1.0+local"
+    __version__ = "2.2.0+local"
 
 __all__ = [
     # diffusion coefficients (the plug-point)

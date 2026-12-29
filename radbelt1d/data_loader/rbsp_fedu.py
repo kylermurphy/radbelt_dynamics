@@ -23,6 +23,10 @@ directory listing rather than guessing a fixed pattern::
     https://spdf.gsfc.nasa.gov/pub/data/rbsp/rbspb/l3/ect/rept/sectors/rel03/{year}/
     https://spdf.gsfc.nasa.gov/pub/data/rbsp/rbspb/l3/ect/mageis/sectors/rel03/{year}/
 
+Van Allen Probe A is under ``rbspa`` with the same layout and format; choose
+with ``probe="a"``, ``"b"`` (default) or ``"ab"``. Probe A MagEIS files do not
+exist for every day. In 2017 they are missing for 3-25 September, among others.
+
 Format, confirmed directly (not just from documentation) against real
 ``rbspb_rel03_ect-rept-sci-l3_20170101_v5.2.0.cdf`` and
 ``rbspb_rel03_ect-mageis-l3_20170101_v7.0.0.cdf`` samples::
@@ -36,7 +40,7 @@ format wouldn't catch: MagEIS's ``FEDU_Energy`` is **time-varying**
 (shape ``(n_records, n_energy)``, not a fixed 1D array) -- channel energies
 drift slightly with calibration/gain state. This loader uses one
 representative energy grid per file (the first fully-finite record); the
-existing cross-*file* regridding step (:func:`_regrid_energy`, for when
+existing cross-*file* regridding step (:func:`radbelt1d.spacecraft.regrid_energy`, for when
 consecutive days' grids differ) then absorbs any residual drift the same
 way it always has. REPT's energy grid is a fixed 1D array and needs no such
 handling.
@@ -62,8 +66,12 @@ from typing import Iterable, Optional, Union
 
 import numpy as np
 
+from ..spacecraft import SpacecraftFlux, combine, regrid_energy
 from ._cache import default_cache_dir
 from ._http import fetch_cached
+
+#: REPT bins are left empty where REPT has no sample this close (days).
+_MAX_GAP_DAYS = 0.5 / 24.0
 
 _FILL = -1e30          # CDF fill is ~-1e31; treat anything this negative as bad
 
@@ -137,25 +145,13 @@ def _load_instrument(files_or_pattern, fedu_var, energy_unit, year):
             energy_ref = d["energy"]
         elif d["energy"].shape != energy_ref.shape or not np.allclose(d["energy"], energy_ref):
             # energy grid should be stable within an instrument; interpolate if not
-            d["flux"] = _regrid_energy(d["energy"], d["flux"], energy_ref)
+            d["flux"] = regrid_energy(d["energy"], d["flux"], energy_ref)
             
         doy_all.append(d["doy"]); L_star_all.append(d["L_star"]); flux_all.append(d["flux"])
     doy = np.concatenate(doy_all); L_star = np.concatenate(L_star_all)
     flux = np.concatenate(flux_all, axis=0)
     o = np.argsort(doy)
     return dict(doy=doy[o], L_star=L_star[o], energy=energy_ref, flux=flux[o])
-
-
-def _regrid_energy(src_e, src_flux, dst_e):
-    out = np.full((src_flux.shape[0], dst_e.size), np.nan)
-    le_s = np.log10(src_e)
-    for i in range(src_flux.shape[0]):
-        col = src_flux[i]
-        g = np.isfinite(col) & (col > 0)
-        if g.sum() >= 2:
-            out[i] = 10.0 ** np.interp(np.log10(dst_e), le_s[g], np.log10(col[g]),
-                                       left=np.nan, right=np.nan)
-    return out
 
 
 def _drop_bad_top_bins(energy, flux, rel_floor=1e-3):
@@ -172,14 +168,17 @@ def _drop_bad_top_bins(energy, flux, rel_floor=1e-3):
     return energy[keep], flux[:, keep]
 
 
-def load_rbsp_fedu(mageis_glob, rept_glob, year, prefer="mageis"):
+def load_rbsp_fedu(mageis_glob, rept_glob, year, prefer="mageis",
+                   source="RBSP"):
     """Merged 90-deg FEDU spectrum from MagEIS (FEDU_CORR) + REPT (FEDU).
 
     *mageis_glob*/*rept_glob* are each either a glob pattern (str) matching
     local CDFs, or an explicit iterable of file paths.
 
-    Returns dict(doy[N], L_star[N], energy[nE] MeV ascending, flux[N,nE] per MeV),
-    on MagEIS's time base, with REPT's high-energy bins interpolated onto it.
+    Returns a :class:`radbelt1d.spacecraft.SpacecraftFlux` (a dict with doy[N],
+    L_star[N], energy[nE] MeV ascending, flux[N,nE] per MeV) on MagEIS's time
+    base, with REPT's high-energy bins interpolated onto it. Where REPT has no
+    sample within half an hour its bins are NaN. *source* names the spacecraft.
     'prefer' sets which instrument wins the overlap ('mageis' -> crossover at
     MagEIS's top valid bin; 'rept' -> REPT from its bottom).
     """
@@ -202,30 +201,37 @@ def load_rbsp_fedu(mageis_glob, rept_glob, year, prefer="mageis"):
     # interpolate the added instrument onto the base time grid, per energy channel
     add_doy, add_flux = add_src
     add_on_base = np.full((base_doy.size, add_e.size), np.nan)
+    # Interpolating across a missing day would mix different L*.
+    k = np.clip(np.searchsorted(add_doy, base_doy), 1, max(add_doy.size - 1, 1))
+    k = np.minimum(k, add_doy.size - 1)
+    far = np.minimum(np.abs(base_doy - add_doy[k - 1]),
+                     np.abs(base_doy - add_doy[k])) > _MAX_GAP_DAYS
     for j in range(add_e.size):
         col = add_flux[:, j]
         g = np.isfinite(col) & (col > 0)
         if g.sum() >= 2:
             add_on_base[:, j] = np.interp(base_doy, add_doy[g], col[g],
                                           left=np.nan, right=np.nan)
+    add_on_base[far] = np.nan
 
     energy = np.concatenate([lo_e, add_e])
     flux = np.concatenate([lo_f, add_on_base], axis=1)
-    return dict(doy=base_doy, L_star=base_L_star, energy=energy, flux=flux)
+    return SpacecraftFlux(base_doy, base_L_star, energy, flux, source=source,
+                          year=year)
 
 
 # ---------------------------------------------------------------------------
 # Download on demand
 # ---------------------------------------------------------------------------
 
-_RBSP_BASE = "https://spdf.gsfc.nasa.gov/pub/data/rbsp/rbspb/l3/ect"
+_RBSP_BASE = "https://spdf.gsfc.nasa.gov/pub/data/rbsp/rbsp{probe}/l3/ect"
 _INSTRUMENT_DIR = {
     "rept": f"{_RBSP_BASE}/rept/sectors/rel03/{{year}}/",
     "mageis": f"{_RBSP_BASE}/mageis/sectors/rel03/{{year}}/",
 }
 _FILENAME_PATTERN = {
-    "rept": r"rbspb_rel03_ect-rept-sci-l3_{date}_v[\d.]+\.cdf",
-    "mageis": r"rbspb_rel03_ect-mageis-l3_{date}_v[\d.]+\.cdf",
+    "rept": r"rbsp{probe}_rel03_ect-rept-sci-l3_{date}_v[\d.]+\.cdf",
+    "mageis": r"rbsp{probe}_rel03_ect-mageis-l3_{date}_v[\d.]+\.cdf",
 }
 _FEDU_VAR = {"rept": "FEDU", "mageis": "FEDU_CORR"}
 _ENERGY_UNIT = {"rept": "MeV", "mageis": "keV"}
@@ -242,33 +248,46 @@ def _daterange(t_start: datetime, t_end: datetime):
 
 
 def _discover_filename(instrument: str, day, cache_dir: Path,
-                       cache_hours: float) -> Optional[str]:
+                       cache_hours: float, probe: str = "b") -> Optional[str]:
     """Return the exact filename for *instrument* on *day*, or None if missing.
 
     Filenames carry a version suffix that varies unpredictably day to day
     (confirmed against the real SPDF directory listings), so this fetches
     (and caches) the year's directory-listing HTML and searches it, rather
-    than guessing a fixed version string.
+    than guessing a fixed version string. A listing with no CDFs in it is a
+    failed response, not a year without data, so it is fetched again rather
+    than kept in the cache.
     """
     year = day.year
-    dir_url = _INSTRUMENT_DIR[instrument].format(year=year)
-    index_path = cache_dir / f"_index_{instrument}_{year}.html"
-    index_text = fetch_cached(dir_url, index_path, cache_hours, binary=False,
-                              label=f"{instrument} {year} index")
-    pattern = _FILENAME_PATTERN[instrument].format(date=day.strftime("%Y%m%d"))
+    dir_url = _INSTRUMENT_DIR[instrument].format(probe=probe, year=year)
+    # Probe B keeps its original name, so existing caches stay valid.
+    tag = instrument if probe == "b" else f"{instrument}_{probe}"
+    index_path = cache_dir / f"_index_{tag}_{year}.html"
+    for hours in (cache_hours, 0.0):
+        index_text = fetch_cached(dir_url, index_path, hours, binary=False,
+                                  label=f"RBSP-{probe.upper()} {instrument} "
+                                        f"{year} index")
+        if ".cdf" in index_text:
+            break
+    else:
+        index_path.unlink()
+        raise RuntimeError(f"no CDF files listed at {dir_url}; try again later")
+    pattern = _FILENAME_PATTERN[instrument].format(
+        probe=probe, date=day.strftime("%Y%m%d"))
     match = re.search(pattern, index_text)
     return match.group(0) if match else None
 
 
 def _download_one_day(instrument: str, day, cache_dir: Path,
-                      cache_hours: float) -> Optional[Path]:
-    filename = _discover_filename(instrument, day, cache_dir, cache_hours)
+                      cache_hours: float, probe: str = "b") -> Optional[Path]:
+    filename = _discover_filename(instrument, day, cache_dir, cache_hours,
+                                  probe)
     if filename is None:
         return None
-    dir_url = _INSTRUMENT_DIR[instrument].format(year=day.year)
+    dir_url = _INSTRUMENT_DIR[instrument].format(probe=probe, year=day.year)
     local_path = cache_dir / instrument / filename
     fetch_cached(dir_url + filename, local_path, cache_hours, binary=True,
-                label=f"{instrument} {day:%Y-%m-%d}")
+                label=f"RBSP-{probe.upper()} {instrument} {day:%Y-%m-%d}")
     return local_path
 
 
@@ -276,7 +295,8 @@ def download_rbsp_fedu_range(t_start: datetime, t_end: datetime,
                              cache_dir: Optional[Union[str, Path]] = None,
                              cache_hours: float = 24.0 * 30,
                              max_days: int = 31,
-                             prefer: str = "mageis") -> dict:
+                             prefer: str = "mageis",
+                             probe: str = "b") -> SpacecraftFlux:
     """Download (with caching), then merge, MagEIS+REPT FEDU for ``[t_start, t_end]``.
 
     One CDF per day per instrument is discovered (via the real, cached
@@ -291,7 +311,12 @@ def download_rbsp_fedu_range(t_start: datetime, t_end: datetime,
     one-per-day per instrument at ~30-50 MB each. Pass a larger value
     explicitly if you really want a longer range.
 
-    Returns the same ``dict(doy, L_star, energy, flux)`` shape as
+    *probe* is ``"b"`` (default), ``"a"`` or ``"ab"``. ``"ab"`` downloads both
+    and combines them, which doubles the volume. If only one probe has data
+    the other is used alone and a line says so. Probe A has no MagEIS files
+    for 3-25 September 2017.
+
+    Returns the same :class:`~radbelt1d.spacecraft.SpacecraftFlux` as
     :func:`load_rbsp_fedu`, ready for
     :func:`radbelt1d.fixed_mu.initial_condition_fixed_mu`,
     :func:`radbelt1d.fixed_mu.fixed_mu_boundary_series`, or
@@ -300,9 +325,14 @@ def download_rbsp_fedu_range(t_start: datetime, t_end: datetime,
     if t_end <= t_start:
         raise ValueError(f"t_end ({t_end}) must be after t_start ({t_start})")
 
+    probe = probe.lower()
+    if probe not in ("a", "b", "ab"):
+        raise ValueError("probe must be 'a', 'b' or 'ab'")
+
     n_days = (t_end.date() - t_start.date()).days + 1
     if n_days > max_days:
-        est_gb = n_days * sum(_APPROX_MB_PER_DAY.values()) / 1000.0
+        est_gb = (n_days * len(probe) * sum(_APPROX_MB_PER_DAY.values())
+                  / 1000.0)
         raise ValueError(
             f"requested range spans {n_days} days (> max_days={max_days}). "
             f"RBSP L3 FEDU files are one file PER DAY per instrument "
@@ -311,23 +341,32 @@ def download_rbsp_fedu_range(t_start: datetime, t_end: datetime,
             f"larger max_days= explicitly if you really want this range."
         )
 
-    cache_dir = Path(cache_dir) if cache_dir is not None else default_cache_dir("rbsp_fedu_cache")
+    cache_dir = (Path(cache_dir) if cache_dir is not None
+                 else default_cache_dir("rbsp_fedu_cache"))
 
-    mageis_files, rept_files = [], []
-    for day in _daterange(t_start, t_end):
-        p = _download_one_day("mageis", day, cache_dir, cache_hours)
-        if p is not None:
-            mageis_files.append(p)
-        p = _download_one_day("rept", day, cache_dir, cache_hours)
-        if p is not None:
-            rept_files.append(p)
-
-    if not mageis_files:
-        raise RuntimeError(f"no MagEIS FEDU files found in [{t_start}, {t_end}]")
-    if not rept_files:
-        raise RuntimeError(f"no REPT FEDU files found in [{t_start}, {t_end}]")
-
-    print(f"  RBSP FEDU: {len(mageis_files)} MagEIS + {len(rept_files)} REPT "
-          f"days, {t_start.date()} .. {t_end.date()}")
-
-    return load_rbsp_fedu(mageis_files, rept_files, t_start.year, prefer=prefer)
+    loaded = []
+    for p in probe:
+        files = {"mageis": [], "rept": []}
+        for day in _daterange(t_start, t_end):
+            for instrument, found in files.items():
+                path = _download_one_day(instrument, day, cache_dir,
+                                         cache_hours, p)
+                if path is not None:
+                    found.append(path)
+        missing = [name for name, found in files.items() if not found]
+        if missing:
+            message = (f"no {' or '.join(missing)} FEDU files for "
+                       f"RBSP-{p.upper()} in [{t_start}, {t_end}]")
+            if len(probe) == 1:
+                raise RuntimeError(message)
+            print(f"  {message}; continuing without this probe")
+            continue
+        print(f"  RBSP-{p.upper()} FEDU: {len(files['mageis'])} MagEIS + "
+              f"{len(files['rept'])} REPT days, "
+              f"{t_start.date()} .. {t_end.date()}")
+        loaded.append(load_rbsp_fedu(files["mageis"], files["rept"],
+                                     t_start.year, prefer=prefer,
+                                     source=f"RBSP-{p.upper()}"))
+    if not loaded:
+        raise RuntimeError(f"no RBSP FEDU files found in [{t_start}, {t_end}]")
+    return combine(*loaded)

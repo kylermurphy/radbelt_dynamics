@@ -103,7 +103,18 @@ def initial_condition_fixed_mu(fedu, L_star_grid, mu, t0_doy,
     """
     from .boundary import flux_to_psd
     doy, L_star, energy, flux = fedu["doy"], fedu["L_star"], fedu["energy"], fedu["flux"]
-    mask = _halforbit_mask(doy, L_star, t0_doy, lookback_days)
+    # One pass per spacecraft: two interleaved orbits are not monotonic in L*.
+    source = np.asarray(fedu.get("source", np.zeros(doy.size)))
+    names = np.unique(source)
+    mask = np.zeros(doy.size, bool)
+    for name in names:
+        idx = np.where(source == name)[0]
+        near = idx[_halforbit_mask(doy[idx], L_star[idx], t0_doy, lookback_days)]
+        # With several, skip one that stays at one L* (GOES) or is far from t0.
+        if names.size == 1 or (
+                near.size > 1 and np.ptp(L_star[near]) > 0.5
+                and np.abs(doy[near] - t0_doy).min() <= lookback_days):
+            mask[near] = True
     Lp, Fp = L_star[mask], flux[mask]
 
     L_pts, psd_pts = [], []
@@ -158,6 +169,22 @@ def fixed_mu_boundary_series(fedu, L_bnd, mu, tol=0.1):
     d_out, j_out = np.array(d_out), np.array(j_out)
     o = np.argsort(d_out)
     return d_out[o], j_out[o], E_bnd
+
+
+def fixed_mu_boundary(fedu, L_bnd, mu, t0_doy, *, tol=0.1, smooth_hours=3.0,
+                      epoch=None):
+    """Outer boundary PSD at fixed mu, ready for ``solve(f_outer_func=...)``.
+
+    Works for any :class:`radbelt1d.spacecraft.SpacecraftFlux`. ``t0_doy`` is
+    the day of year at which the run starts. Returns a
+    :class:`radbelt1d.boundary.TimeSeries`.
+    """
+    from .boundary import TimeSeries, build_boundary, flux_to_psd
+    doy, flux, E_bnd = fixed_mu_boundary_series(fedu, L_bnd, mu, tol=tol)
+    names = ", ".join(getattr(fedu, "sources", []))
+    ts = TimeSeries(doy - t0_doy, flux_to_psd(flux, E_MeV=E_bnd), epoch,
+                    E_MeV=E_bnd, label=f"{names or 'data'} at L*={L_bnd:g}")
+    return build_boundary(ts, smooth_hours=smooth_hours)
 
 
 def fedu_psd_at_mu(fedu, mu):

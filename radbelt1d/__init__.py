@@ -65,9 +65,11 @@ from .viz import plot_results, plot_dll_comparison
 from .load_rbsp import (initial_condition_from_rbsp,
                         rbsp_boundary_series)
 from .fixed_mu import (initial_condition_fixed_mu,
-                       fixed_mu_boundary_series, fixed_mu_energy,
+                       fixed_mu_boundary_series, fixed_mu_boundary,
+                       fixed_mu_energy,
                        mu_from_energy, fedu_psd_at_mu)
 
+from .spacecraft import SpacecraftFlux, combine
 from .sweep import run_mu_sweep
 
 try:  # single source of truth is pyproject.toml; resolved once installed
@@ -120,9 +122,13 @@ __all__ = [
     # fixed-mu (90-degree) from FEDU -- loading itself is in radbelt1d.data_loader.rbsp_fedu
     "initial_condition_fixed_mu",
     "fixed_mu_boundary_series",
+    "fixed_mu_boundary",
     "fixed_mu_energy",
     "mu_from_energy",
     "fedu_psd_at_mu",
+    # common spacecraft format
+    "SpacecraftFlux",
+    "combine",
     # parallel sweep
     "run_mu_sweep", 
 ]

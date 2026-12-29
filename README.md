@@ -403,12 +403,26 @@ see [`notebooks/`](notebooks/):
   sweeping four GEO-referenced `mu` populations across all three bundled
   `D_LL` formalisms.
 
-Both notebooks use real data for the same September 2017 window and need
-network access on first run (RBSP MagEIS+REPT CDFs for `02_parallel_mu_sweep.ipynb`
-also require the `rbsp` extra, i.e. `cdflib`); afterward both are served
-from the predictable `data_cache/` directory described above — running
-`01_single_simulation.ipynb` first means `02_parallel_mu_sweep.ipynb`
-hits a warm cache and downloads nothing new. For a fully self-contained,
+- [`03_score_a_storm.ipynb`](notebooks/03_score_a_storm.ipynb) — how good is
+  a run? Matching a model with data, each skill score worked by hand, the
+  persistence baseline, scores by `L*` and by storm phase, and what a score
+  cannot tell you.
+- [`04_electron_losses.ipynb`](notebooks/04_electron_losses.ipynb) — how
+  `mu`, energy and Kp set electron lifetimes, a check against exact decay,
+  and what three loss choices do to the September 2017 storm.
+- [`05_goes_boundary.ipynb`](notebooks/05_goes_boundary.ipynb) — an outer
+  boundary from archived GOES-16 data, where GOES really is in `L*`, and why
+  magnetopause shadowing makes those runs come out low.
+- [`06_add_a_spacecraft.ipynb`](notebooks/06_add_a_spacecraft.ipynb) — write
+  a loader for a new mission (THEMIS-D): a table for converting energy flux
+  and other units to particle flux, computing `L*`, checking against the Van
+  Allen Probes, and combining the two.
+
+All notebooks use real data for September 2017 and need network access on the
+first run. They share one cache, `data_cache/` (described above), so the
+roughly 3 GB of Van Allen Probes files are downloaded once. They need the
+`rbsp` extra. `05` also needs `goes`, and `06` needs SpacePy.
+For a fully self-contained,
 no-network version of the parallel-sweep mechanics (synthetic FEDU/drivers),
 see [`examples/run_parallel_sweep.py`](examples/run_parallel_sweep.py) below.
 

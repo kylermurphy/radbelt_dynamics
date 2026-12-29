@@ -2,6 +2,45 @@
 
 What changed, why, and how it was checked. Newest first.
 
+## 2.3.0 (unreleased)
+
+Defaults are unchanged: runs that do not ask for the new options give the same
+results as 2.2.0.
+
+### Added
+
+- **Last closed drift shell** (`radbelt1d.drift_shell`). The largest L* whose drift
+  path closes in a magnetic field model, T01S or T89, from hourly OMNI data. Give it
+  to a run as the `"LCDS"` driver and it replaces the Kp-only magnetopause limit.
+  Plots draw it.
+- **Moving outer boundary.** `moving_boundary()` places a GOES measurement at the L*
+  where it was made, and `solve(..., L_outer_func=)` or
+  `run_mu_sweep(..., moving=True)` applies it.
+- **GOES L* in T01S**: `download_goes_range(..., lstar="T01S", omni=omni)`.
+- `examples/goes_drift_shell.py`, which makes the table and figures in the README.
+- Sections 7 and 8 of `notebooks/05_goes_boundary.ipynb`.
+- An `lstar` install extra, for SpacePy.
+
+### Why, and what it showed
+
+GOES-boundary runs of September 2017 came out far too low. Two causes were suspected.
+
+- **GOES held at L* 6.6: confirmed, and the larger one.** Moving the boundary cuts the
+  typical error at `mu` 1000 from 481% to 136%.
+- **The Kp-only limit: not fixed by a better limit.** The last closed drift shell
+  raises the error to 558% with GOES at 6.6. With a moving boundary it gives 185%, the
+  Kp limit 136% and no limit 104%. That is why the Kp limit stays the default.
+
+This is one storm. `docs/verification.md` has the limits of the method.
+
+### How it was checked
+
+- 14 new tests: the search on shells with a known edge, storm against quiet, the
+  moving boundary against a shorter grid, gaps, caching and the sweep.
+- A shorter time step gives the same scores within a few percent.
+- Van Allen Probe L* recomputed in T01S, so that model and data use the same field:
+  the errors rise, the order of the six cases does not change.
+
 ## 2.2.0 (unreleased)
 
 **Results change with this version.** Every absolute PSD value is 2.998e10 times

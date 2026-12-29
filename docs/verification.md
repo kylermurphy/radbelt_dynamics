@@ -73,7 +73,8 @@ solution within 6% in absolute units. Each error below was planted in turn:
    boundary. That is a choice, not a derived value.
 6. OMNI hourly means are placed at the start of their hour, so drivers lead by half
    an hour.
-7. The archived GOES L* is still the label 6.6, whatever the field does.
+7. The archived GOES L* is still the label 6.6 by default. `lstar="T01S"` with
+   `moving_boundary` replaces it (see the last section).
 
 ## Measured magnetic field
 
@@ -136,4 +137,69 @@ With the RBSP-B boundary, 19 of 24 runs have a lower error than with the dipole,
 the correlation is higher in all 24. With the GOES-16 boundary, 23 of 24 have a
 higher error: the observations inside rise more than the boundary does, so runs that
 were already too low fall further behind. GOES-16's fixed L* and the Kp-only
-magnetopause limit are the likely places to look next.
+magnetopause limit were the suspects. The next section tests both.
+
+## Last closed drift shell and GOES L*
+
+`radbelt1d.drift_shell` finds, hour by hour, the largest L* whose drift path closes.
+It starts at midnight, traces to the field minimum, asks IRBEM (through SpacePy) for
+the L* of 90-degree electrons, and bisects in radius. Staples et al. (2022, JGR Space
+Physics) use the same definition, library and field model (T01S).
+
+### Checks
+
+| Check | Result |
+|---|---|
+| Search on made-up drift shells with a known edge, including L* that falls with radius | Finds the largest closed L* within the tolerance |
+| More disturbed inputs, T89 and T01S | Shell moves inward |
+| Moving boundary held at one L* | Same answer as a grid that ends there |
+| Time step 0.5 h against 0.1 h, `mu` 1000, T01S L* | Error 187% / 181% with the shell; 105% / 105% with no limit |
+| Coarse against fine field-line steps, GOES-16, 1 month | L* within 0.06 |
+
+### September 2017
+
+- The shell in T01S runs from 4.5 to 10.2, median 7.8. It is inside L* 6.6 for 3.8
+  days of the month. T89, which knows only Kp, gives 3.3 days.
+- GOES-16's L* in T01S runs from 4.2 to 7.9, median 5.9.
+- **The fixed L* of 6.6 does add to the GOES error.** At `mu` 1000, moving the
+  boundary alone takes the error from 481% to 136%.
+- **The shell alone does not help.** With GOES at 6.6 the error rises from 481% to
+  558%, because the shell is inside 6.6 for longer than the Kp limit is.
+- With both, 185%. With the moving boundary and no limit, 104%.
+- Which hours are used matters as well. With no limit and GOES still labelled 6.6,
+  keeping only the hours when its quiet-model L* was 6.0 to 6.2 cut the error from 263%
+  to 163%, partly by skipping the 8 September dropout.
+
+### Are the observations in the same L*?
+
+No. The Van Allen Probe files give L* in the static Olson-Pfitzer quiet model, while
+the shell and the moving boundary are in T01S. T01S puts the same electrons
+at a lower L*, by 0.2 in the median and more than 0.6 in 5% of the records. We
+recomputed probe B's L* in T01S as a test and scored again (`mu` 1000, error in
+percent):
+
+| GOES L* | Limit | Probe L* from the files | Probe L* in T01S |
+|---|---|---|---|
+| 6.6 | Kp | 481 | 576 |
+| 6.6 | last closed shell | 558 | 652 |
+| 6.6 | none | 263 | 334 |
+| T01S | Kp | 136 | 199 |
+| T01S | last closed shell | 185 | 258 |
+| T01S | none | 104 | 143 |
+
+Every error is higher and the order does not change, so the conclusions above do not
+come from mixing two kinds of L*. It does mean the scores with the files' L*
+look better than a consistent comparison would. The recomputed L* is not in the
+package.
+
+### Limits
+
+- **One storm.** "No limit scores best" should not be read as a general result.
+- **A sharp edge.** Everything beyond the shell is lost within one time step, and
+  the observations do not reach zero that way.
+- **Hourly inputs.** Magnetopause crossings that last minutes are missed.
+- **Gaps.** OMNI has no solar wind for parts of 10 and 22-23 September. Limits and
+  boundaries are drawn straight across.
+- **K = 0 only.** The shell for other pitch angles differs.
+- **Still too low.** Every run has a negative bias. The model has chorus loss but no
+  chorus acceleration.

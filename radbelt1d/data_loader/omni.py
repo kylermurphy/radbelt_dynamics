@@ -251,6 +251,8 @@ class OMNIData:
     fields: dict[str, NDArray] = field(repr=False)
 
     def __getattr__(self, name: str) -> NDArray:
+        if name == "fields":        # not set yet, while being unpickled
+            raise AttributeError(name)
         try:
             return self.fields[name]
         except KeyError:

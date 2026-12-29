@@ -39,7 +39,7 @@ One real-data wrinkle this loader handles that a naive reading of the
 format wouldn't catch: MagEIS's ``FEDU_Energy`` is **time-varying**
 (shape ``(n_records, n_energy)``, not a fixed 1D array) -- channel energies
 drift slightly with calibration/gain state. This loader uses one
-representative energy grid per file (the first fully-finite record); the
+representative energy grid per file (the first record listing every channel); the
 existing cross-*file* regridding step (:func:`radbelt1d.spacecraft.regrid_energy`, for when
 consecutive days' grids differ) then absorbs any residual drift the same
 way it always has. REPT's energy grid is a fixed 1D array and needs no such
@@ -86,16 +86,16 @@ def _select_representative_energy(energy: np.ndarray) -> np.ndarray:
     REPT's ``FEDU_Energy`` is a fixed 1D array (returned unchanged). The
     real MagEIS L3 ``FEDU_Energy`` is 2D, ``(n_records, n_energy)`` --
     channel energies drift slightly record to record with calibration/gain
-    state. This picks the first fully-finite (non-fill) record as a single
-    representative grid; pure function, no I/O, so it's directly unit
-    testable without a real CDF file.
+    state, unused trailing channels are always fill, and the first records of
+    a day often list only the lowest 7 or 14 of 21 channels. This picks the
+    first record that lists the most channels; pure function, no I/O, so it's
+    directly unit testable without a real CDF file.
     """
     energy = np.asarray(energy, dtype=float)
     if energy.ndim == 1:
         return energy
-    good_rows = np.all(np.isfinite(energy) & (energy > _FILL), axis=1)
-    ref_idx = int(np.argmax(good_rows)) if good_rows.any() else 0
-    return energy[ref_idx]
+    listed = np.isfinite(energy) & (energy > 0)
+    return energy[int(np.argmax(listed.sum(axis=1)))]
 
 
 def _load_fedu_file(path, fedu_var, energy_unit, year):
@@ -103,10 +103,15 @@ def _load_fedu_file(path, fedu_var, energy_unit, year):
     import cdflib
     cdf = cdflib.CDF(path)
     fedu = np.asarray(cdf.varget(fedu_var), float)          # (time, alpha, energy)
-    energy = _select_representative_energy(np.asarray(cdf.varget("FEDU_Energy"), float))
+    all_energy = np.asarray(cdf.varget("FEDU_Energy"), float)
+    energy = _select_representative_energy(all_energy)
     alpha = np.asarray(cdf.varget("FEDU_Alpha"), float)
     ai = int(np.argmin(np.abs(alpha - 90.0)))               # exact 90-deg bin
     spec = fedu[:, ai, :]                                   # (time, nE)
+    if all_energy.ndim == 2:
+        # A few records list their channels in another order.
+        with np.errstate(invalid="ignore", divide="ignore"):
+            spec = np.where(np.abs(all_energy / energy - 1.0) < 0.2, spec, np.nan)
     if energy_unit.lower() == "kev":
         energy = energy / 1000.0
         spec = spec * 1000.0                                # per-keV -> per-MeV

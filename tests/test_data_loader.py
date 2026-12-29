@@ -151,6 +151,19 @@ def test_select_representative_energy_collapses_2d_grid():
     np.testing.assert_array_equal(out, energy_2d[1])
 
 
+def test_select_representative_energy_skips_records_with_few_channels():
+    """MagEIS days can start with 7 of 21 channels; the last ones are all fill."""
+    fill = -1e31
+    energy_2d = np.array([
+        [31.9, 54.4, fill, fill, fill],     # start of the day: low channels only
+        [1050., 1540., fill, fill, fill],   # another unit's channels in slots 0-1
+        [31.9, 54.4, 350., 600., fill],     # the usual record; last slot unused
+        [31.8, 54.3, 349., 599., fill],
+    ])
+    np.testing.assert_array_equal(_select_representative_energy(energy_2d),
+                                  energy_2d[2])
+
+
 def test_select_representative_energy_falls_back_when_all_bad():
     """If every record is fill, don't crash -- fall back to the first row."""
     fill = -1e31

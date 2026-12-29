@@ -7,6 +7,8 @@ a small HDF5 file with the archive's variable names (skipped without h5py).
 from __future__ import annotations
 
 import pickle
+import types
+import urllib.error
 from datetime import datetime
 
 import numpy as np
@@ -237,3 +239,37 @@ def test_goes_download_picks_the_days_asked_for(tmp_path, monkeypatch):
 def test_goes16_longitude_before_and_after_its_move():
     assert goes_archive.goes_longitude(16, datetime(2017, 9, 1)) == -89.5
     assert goes_archive.goes_longitude(16, datetime(2018, 9, 1)) == -75.2
+
+
+def test_download_is_retried_after_a_dropped_connection(tmp_path, monkeypatch):
+    from radbelt1d.data_loader import _http
+    calls = []
+
+    class Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b"data"
+
+    def urlopen(url, timeout):
+        calls.append(url)
+        if url == "missing":
+            raise urllib.error.HTTPError(url, 404, "no", None, None)
+        if len(calls) < 3:
+            raise ConnectionResetError
+        return Reply()
+
+    monkeypatch.setattr(_http, "RETRY_PAUSES", (0.0, 0.0))
+    monkeypatch.setattr(_http, "_HAS_REQUESTS", False)
+    monkeypatch.setattr(_http, "_urllib_request",
+                        types.SimpleNamespace(urlopen=urlopen), raising=False)
+    assert _http.fetch_cached("ok", tmp_path / "a", 1.0) == "data"
+    assert len(calls) == 3
+    calls.clear()
+    with pytest.raises(urllib.error.HTTPError):     # a 404 is final
+        _http.fetch_cached("missing", tmp_path / "b", 1.0)
+    assert len(calls) == 1

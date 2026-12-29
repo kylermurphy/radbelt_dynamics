@@ -15,6 +15,7 @@ Uses ``requests`` if installed, else falls back to the standard library's
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Union
@@ -25,6 +26,29 @@ try:
 except ImportError:
     import urllib.request as _urllib_request
     _HAS_REQUESTS = False
+
+
+#: Pauses (seconds) before the second and third attempts at a download.
+RETRY_PAUSES = (2.0, 5.0)
+
+
+def _get(url: str, binary: bool, timeout: float) -> Union[str, bytes]:
+    """Download *url*, trying again after a dropped connection."""
+    for pause in (*RETRY_PAUSES, None):
+        try:
+            if _HAS_REQUESTS:
+                resp = _requests.get(url, timeout=timeout)
+                resp.raise_for_status()
+                return resp.content if binary else resp.text
+            with _urllib_request.urlopen(url, timeout=timeout) as r:
+                raw = r.read()
+            return raw if binary else raw.decode()
+        except OSError as exc:      # includes every requests and urllib error
+            status = getattr(getattr(exc, "response", None), "status_code",
+                             getattr(exc, "code", None))
+            if pause is None or (status is not None and status < 500):
+                raise
+            time.sleep(pause)
 
 
 def fetch_cached(url: str, cache_path: Union[str, Path], cache_hours: float,
@@ -68,14 +92,7 @@ def fetch_cached(url: str, cache_path: Union[str, Path], cache_hours: float,
 
     print(f"  {tag}downloading: {url}")
     try:
-        if _HAS_REQUESTS:
-            resp = _requests.get(url, timeout=timeout)
-            resp.raise_for_status()
-            data = resp.content if binary else resp.text
-        else:
-            with _urllib_request.urlopen(url, timeout=timeout) as r:
-                raw = r.read()
-            data = raw if binary else raw.decode()
+        data = _get(url, binary, timeout)
         if binary:
             cache_path.write_bytes(data)
         else:

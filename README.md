@@ -52,7 +52,7 @@ if they're missing:
 | Extra | Installs | Enables |
 |-------|----------|---------|
 | `.[rbsp]`  | `cdflib`   | Loading Van Allen Probes (RBSP) ECT-REPT / MagEIS CDF data (`radbelt1d.data_loader.rbsp_fesa`, `radbelt1d.data_loader.rbsp_fedu`) |
-| `.[goes]`  | `requests` | Downloading real-time GOES electron flux / Kp from NOAA SWPC (`radbelt1d.data_loader.goes`), and faster downloads generally (`radbelt1d.data_loader.omni`/`rbsp_fedu` fall back to `urllib` without it) |
+| `.[goes]`  | `requests`, `h5py` | Downloading real-time GOES electron flux / Kp from NOAA SWPC (`radbelt1d.data_loader.goes`), reading archived GOES-16 to GOES-19 files (`radbelt1d.data_loader.goes_archive`), and faster downloads generally (`radbelt1d.data_loader.omni`/`rbsp_fedu` fall back to `urllib` without it) |
 | `.[sweep]` | `joblib`   | Parallel multi-core `mu` sweeps (`radbelt1d.sweep`); falls back to `concurrent.futures` if not installed |
 | `.[dev]`   | `pytest`   | Running the test suite |
 
@@ -91,6 +91,10 @@ See [`examples/run_examples.py`](examples/run_examples.py) for complete,
 runnable simulations (quiet time, a synthetic storm, a `D_LL` model
 comparison, and solar-wind-feature-driven diffusion).
 
+New in 2.2: plotting, skill scores, energy-dependent losses, Van Allen Probe A
+and archived GOES boundaries. Absolute PSD values changed, because of a units
+fix. See [`CHANGELOG.md`](CHANGELOG.md).
+
 ## Bundled D_LL formalisms
 
 | Model | Registry alias | Drivers required | Reference |
@@ -121,6 +125,11 @@ The outer boundary is anything callable as `bc(t_days) -> float`
   relativistic electron flux and Kp from NOAA SWPC and builds a ready-to-use
   `GOESBoundary` (requires the `goes` extra; optionally `spacepy` for IRBEM
   L*).
+- **Archived GOES** (`radbelt1d.data_loader.goes_archive`) — the same idea for
+  past events: `download_goes_range(t_start, t_end, satellite=16)` fetches
+  5-minute MPS-HI electron flux (75 keV to 2.9 MeV, GOES-16 to GOES-19, from
+  2017) from NOAA's archive, about 0.3 MB per day. L* is set to 6.6 unless you
+  ask for a field model with `lstar="OPQUIET"` or `"T89"` (needs `spacepy`).
 - **RBSP** — builds initial conditions and boundary series from Van Allen
   Probes ECT-REPT FESA (fixed-energy, `radbelt1d.load_rbsp`) or merged
   MagEIS+REPT FEDU (fixed first-invariant `mu`, the physically correct
@@ -132,6 +141,125 @@ The outer boundary is anything callable as `bc(t_days) -> float`
   fetches and caches them directly from NASA SPDF (one CDF per day per
   instrument; capped at a month by default via `max_days=`, since files run
   ~30-50 MB each — pass a larger `max_days=` explicitly for longer ranges).
+  `probe="a"`, `"b"` (default) or `"ab"` picks the spacecraft. Probe A has no
+  MagEIS files for some days, including 3-25 September 2017.
+
+### One format for every spacecraft
+
+The FEDU and archived GOES loaders return a `SpacecraftFlux`: a dict of `doy`,
+`L_star`, `energy`, `flux`, `source` and `year`. Everything that builds an initial
+condition, a boundary or a comparison reads that, so spacecraft can be swapped or
+merged, and a new mission only needs a loader:
+
+```python
+from radbelt1d import combine, fixed_mu_boundary, initial_condition_fixed_mu
+
+both = combine(rbsp_a, rbsp_b)                          # no cross-calibration
+f0 = initial_condition_fixed_mu(both, solver.L, mu, doy_start)
+bc = fixed_mu_boundary(goes, L_bnd=6.6, mu=mu, t0_doy=doy_start)
+```
+
+Flux must be **differential particle flux**, electrons / (cm^2 s sr MeV). Some
+missions publish energy flux, integral flux or flux per keV instead. Pass the
+file's own unit text to `radbelt1d.units.to_differential_flux`, which converts
+what can be converted and refuses the rest. The units of every product used here,
+and how the physics was checked, are in
+[`docs/verification.md`](docs/verification.md).
+
+### Magnetic field
+
+`mu` depends on the magnetic field, so the loaders also fetch the field each
+spacecraft measured: EMFISIS on the Van Allen Probes and the magnetometer on GOES-16
+to GOES-19. The model is for electrons that mirror at the magnetic equator, and the
+spacecraft is usually a few degrees off it, so the measurement is mapped there. The
+Van Allen Probes use the model field ratio in the MagEIS files, GOES a dipole ratio.
+The result is `data["B"]` (gauss), used by every fixed-`mu` function.
+Records without a measured field are left out, not filled from the dipole. For GOES
+it also picks the telescope that looks closest to 90 degrees from the field.
+
+- `measured_field=False` in the download functions, or `data.without_field()`, goes
+  back to the dipole.
+- NOAA calls the GOES-16 field before 29 August 2018, which includes the September
+  2017 example, unvalidated. Contact the instrument team before publishing with it.
+- The model's own `mu` to energy step for losses still uses the dipole.
+
+## Electron losses
+
+| Model | Depends on | Use |
+|-------|------------|-----|
+| `radbelt1d.loss_timescale` (default) | L*, Kp | One lifetime for all energies |
+| `radbelt1d.EnergyDependentLoss(mu)` | L*, Kp, energy | Chorus (Gu et al., 2012) outside the plasmapause, hiss (Orlova et al., 2016) inside |
+
+```python
+solver = RadialDiffusionSolver(loss_model=EnergyDependentLoss(mu=1000.0))
+```
+
+In a sweep, pass `loss_model="energy"`. Give the run `Kp_max24` as well
+(`omni.drivers(include_kp_max24=True)`) so the plasmapause uses the highest Kp of
+the last 24 hours. The limits of the fits are listed in `radbelt1d.losses`.
+
+![Loss rate against mu at each L*](docs/figures/loss_vs_mu.png)
+
+## Plotting, comparison and skill scores
+
+```python
+from radbelt1d import compare, plot_comparison, plot_psd_map, plot_skill
+
+c = compare(result, fedu, mu=1000.0, t0_doy=doy_start)
+c.scores()                                       # error, bias, r, PE, within2
+plot_comparison(result, c, epoch=t_start)
+plot_skill([c, another_comparison])
+plot_psd_map(result, magnetopause=True, plasmapause=True, epoch=t_start)
+```
+
+| To see | Use |
+|--------|-----|
+| One run at a glance | `plot_results` |
+| PSD map, with magnetopause and plasmapause | `plot_psd_map` |
+| Observed PSD, orbits | `plot_observations`, `plot_orbits` |
+| PSD against L* or time, with data | `plot_profiles`, `plot_time_series` |
+| Model beside data, with ratio | `plot_comparison` |
+| Skill | `plot_scatter`, `plot_skill` |
+| Drivers, magnetopause, boundary | `plot_drivers`, `plot_magnetopause`, `plot_boundary` |
+| Loss against `mu` or energy | `plot_loss_vs_mu`, `plot_loss_vs_energy` |
+| Loss and `D_LL` over time and L* | `plot_loss_map`, `plot_dll_map` |
+| `D_LL` against L* | `plot_dll`, `plot_dll_comparison` |
+| A whole sweep | `plot_sweep` |
+
+One-panel functions take `ax=` and return it. The scores are defined in
+`radbelt1d.metrics`, with advice on what they do not tell you.
+
+![Magnetopause limit on a PSD map](docs/figures/sep2017_magnetopause.png)
+
+The black line is the limit the model applies; grey is outside the run or emptied
+by shadowing. The dashed line is a distance in Earth radii, for comparison only.
+
+## Example: the September 2017 storm
+
+[`examples/september_2017.py`](examples/september_2017.py) runs 1-30 September
+2017 for four `mu` values and compares each run with Van Allen Probe B.
+
+![Observed and modelled PSD](docs/figures/sep2017_comparison.png)
+
+Typical error (median symmetric accuracy, percent; 100 means half the points are
+within a factor of 2), as the range over `mu` = 500, 1000, 2000 and 4000 MeV/G:
+
+| Boundary | Loss model | Brautigam & Albert | Ozeke | Murphy 2023 |
+|----------|------------|-----------|-------|-------------|
+| RBSP-B, L* 5.5 | Kp only | 112-314 | 222-526 | 429-949 |
+| RBSP-B, L* 5.5 | energy-dependent | 54-140 | 54-146 | 65-140 |
+| GOES-16, L* 6.6 | Kp only | 666-2695 | 1774-6691 | 1522-8855 |
+| GOES-16, L* 6.6 | energy-dependent | 252-596 | 657-969 | 509-1041 |
+
+- Energy-dependent losses have the lower error in all 24 pairs of runs.
+- The RBSP-B rows are not an independent test, because the boundary comes from the
+  same spacecraft as the observations. In the GOES-16 rows RBSP-B supplies only the
+  initial condition.
+- The GOES-16 runs come out too low. Much of that is the Kp-only shadowing limit:
+  switching shadowing off (`apply_mp_shadow=False`) with Brautigam & Albert and
+  energy-dependent loss raises the correlation from 0.62 to 0.90 at `mu` = 1000,
+  and cuts the error from 482% to 264%.
+- This is one storm. It does not rank the `D_LL` models in general.
 
 ## Real space-weather drivers: `radbelt1d.data_loader.omni`
 
@@ -161,7 +289,8 @@ result = solver.solve(t_total_days=omni.t_days[-1], f0=f0, drivers=omni.drivers(
   ready for `solver.solve(drivers=...)`; **`.driver_arrays()`** returns the
   raw-array form for `run_mu_sweep`'s `driver_data=`. Data gaps (fill/
   sentinel values in the source file) are dropped before interpolating, so
-  a missing hour can't silently corrupt a run.
+  a missing hour can't silently corrupt a run. Use
+  `driver_arrays(time_axis="doy")` for a sweep, which needs day of year.
 - **`Sym_H` caveat**: the low-resolution OMNI2 file has no true Sym-H index
   (that only exists in NASA's separate high-resolution 1-min/5-min OMNI
   dataset, a different format). `.drivers()` supplies hourly **Dst** under
@@ -179,7 +308,7 @@ result = solver.solve(t_total_days=omni.t_days[-1], f0=f0, drivers=omni.drivers(
   helper and a common HTTP-fetch-with-cache implementation
   (`radbelt1d.data_loader._cache`, `._http`), so all downloaded data lives
   under one `data_cache/` directory, in its own named subdirectory per
-  source: `data_cache/goes_cache/`, `data_cache/omni_cache/`,
+  source: `data_cache/goes_cache/`, `data_cache/goes_archive_cache/`, `data_cache/omni_cache/`,
   `data_cache/rbsp_fedu_cache/`.
 - Not re-exported from the top-level `radbelt1d` namespace (it does network
   I/O, like every submodule of `radbelt1d.data_loader`) — import it
@@ -204,7 +333,9 @@ built from plain picklable data: driver histories travel as raw
 *inside* the worker), and `D_LL` models travel as string keys
 (`"brautigam_albert"`, `"ozeke"`, `"murphy_2023"`) instantiated fresh in the
 worker, rather than as pickled model objects. Results come back as
-`{mu: [(model_key, doy, L, psd2d), ...]}`.
+`{mu: [(model_key, doy, L, psd2d), ...]}`;
+`sweep_result(by_mu, mu, model, driver_data)` turns one entry into the dict that
+`solve()` returns, for plotting and scoring.
 
 ```python
 from radbelt1d import run_mu_sweep
@@ -214,6 +345,8 @@ by_mu = run_mu_sweep(
     models=["brautigam_albert", "ozeke"],
     solver_kw=dict(L_min=2.0, L_max=6.6, N_L=61, dt_hours=2.0),
     boundary_L=6.6, t_total=4.0, doy_start=12.0, epoch=epoch,
+    loss_model="energy",   # or "kp", the default
+    boundary_fedu=goes,    # optional: boundary from another spacecraft
     n_jobs=-1,   # -1 = all cores
 )
 ```
@@ -249,13 +382,18 @@ submodules are re-exported at the top level — import them explicitly.
 |--------|---------|
 | `radbelt1d.solver` | The Crank-Nicolson `RadialDiffusionSolver` |
 | `radbelt1d.diffusion` | `D_LL` formalisms and the plug-in protocol/registry |
-| `radbelt1d.physics` | Loss timescales, magnetopause shadowing, initial conditions, synthetic Kp storm profile |
+| `radbelt1d.physics` | Kp-only loss timescale, magnetopause shadowing, initial conditions, synthetic Kp storm profile |
 | `radbelt1d.boundary` | Boundary-condition protocol, flux↔PSD conversion, satellite-agnostic `TimeSeries`/`build_boundary` |
-| `radbelt1d.viz` | Plotting: `plot_results`, `plot_dll_comparison` |
+| `radbelt1d.losses` | Energy-dependent chorus and hiss lifetimes, plasmapause |
+| `radbelt1d.spacecraft` | `SpacecraftFlux`, the common format for flux data, and `combine` |
+| `radbelt1d.units` | Converts a stated flux unit to differential flux per MeV |
+| `radbelt1d.metrics` | `compare` a run with data, skill scores, persistence baseline |
+| `radbelt1d.viz` | Plotting (see the table above) |
 | `radbelt1d.load_rbsp` | RBSP FESA physics: initial condition / boundary series from an already-loaded FESA dict |
 | `radbelt1d.fixed_mu` | Fixed-mu (90°) physics: dipole `mu`↔energy relations, initial condition / boundary series from an already-loaded FEDU dict |
 | `radbelt1d.sweep` | Parallel `mu` sweeps across models/drivers |
 | `radbelt1d.data_loader.goes` | Real-time GOES (NOAA SWPC) data-driven boundary |
+| `radbelt1d.data_loader.goes_archive` | Archived GOES-16 to GOES-19 electron flux for past events (NOAA NCEI) |
 | `radbelt1d.data_loader.omni` | OMNI2 hourly space-weather loader (Kp, Dst, Bz, solar wind, ...) for `D_LL`/loss drivers |
 | `radbelt1d.data_loader.rbsp_fesa` | RBSP ECT-REPT FESA (fixed-energy) CDF loading, from local files |
 | `radbelt1d.data_loader.rbsp_fedu` | RBSP ECT MagEIS+REPT FEDU (fixed-mu/90°) CDF loading — from local files, or downloaded on demand from NASA SPDF |
@@ -282,12 +420,26 @@ see [`notebooks/`](notebooks/):
   sweeping four GEO-referenced `mu` populations across all three bundled
   `D_LL` formalisms.
 
-Both notebooks use real data for the same September 2017 window and need
-network access on first run (RBSP MagEIS+REPT CDFs for `02_parallel_mu_sweep.ipynb`
-also require the `rbsp` extra, i.e. `cdflib`); afterward both are served
-from the predictable `data_cache/` directory described above — running
-`01_single_simulation.ipynb` first means `02_parallel_mu_sweep.ipynb`
-hits a warm cache and downloads nothing new. For a fully self-contained,
+- [`03_score_a_storm.ipynb`](notebooks/03_score_a_storm.ipynb) — how good is
+  a run? Matching a model with data, each skill score worked by hand, the
+  persistence baseline, scores by `L*` and by storm phase, and what a score
+  cannot tell you.
+- [`04_electron_losses.ipynb`](notebooks/04_electron_losses.ipynb) — how
+  `mu`, energy and Kp set electron lifetimes, a check against exact decay,
+  and what three loss choices do to the September 2017 storm.
+- [`05_goes_boundary.ipynb`](notebooks/05_goes_boundary.ipynb) — an outer
+  boundary from archived GOES-16 data, where GOES really is in `L*`, and why
+  magnetopause shadowing makes those runs come out low.
+- [`06_add_a_spacecraft.ipynb`](notebooks/06_add_a_spacecraft.ipynb) — write
+  a loader for a new mission (THEMIS-D): a table for converting energy flux
+  and other units to particle flux, computing `L*`, checking against the Van
+  Allen Probes, and combining the two.
+
+All notebooks use real data for September 2017 and need network access on the
+first run. They share one cache, `data_cache/` (described above), so the
+roughly 3 GB of Van Allen Probes files are downloaded once. They need the
+`rbsp` extra. `05` also needs `goes`, and `06` needs SpacePy.
+For a fully self-contained,
 no-network version of the parallel-sweep mechanics (synthetic FEDU/drivers),
 see [`examples/run_parallel_sweep.py`](examples/run_parallel_sweep.py) below.
 
@@ -299,6 +451,9 @@ python examples/run_examples.py
 
 # Parallel mu-sweep example (synthetic data; see "Parallel mu sweeps" above)
 python examples/run_parallel_sweep.py
+
+# September 2017 with real data (downloads about 3 GB the first time)
+python examples/september_2017.py
 
 # Test suite (unit tests, a Method-of-Manufactured-Solutions convergence
 # check against the production solver, and plotting smoke tests)
@@ -324,6 +479,16 @@ version DOI shown there) alongside the relevant physics references:
   L*-dependent model for radial diffusion based on solar wind and
   magnetospheric drivers of ULF waves. *Space Weather*, 21, e2023SW003440.
   doi:10.1029/2023SW003440.
+
+- Gu, X., Shprits, Y. Y., & Ni, B. (2012). Parameterized lifetime of radiation
+  belt electrons interacting with lower-band and upper-band oblique chorus
+  waves. *GRL*, 39, L15102. doi:10.1029/2012GL052519.
+- Orlova, K., Shprits, Y., & Spasojevic, M. (2016). New global loss model of
+  energetic and relativistic electrons based on Van Allen Probes measurements.
+  *JGR Space Physics*, 121, 1308-1314. doi:10.1002/2015JA021878.
+- Morley, S. K., Brito, T. V., & Welling, D. T. (2018). Measures of model
+  performance based on the log accuracy ratio. *Space Weather*, 16, 69-88.
+  doi:10.1002/2017SW001669.
 
 ## Authors
 

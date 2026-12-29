@@ -37,10 +37,18 @@ from .diffusion import (
 )
 from .physics import (
     loss_timescale,
+    magnetopause_limit,
     magnetopause_loss,
+    shue_standoff,
     initial_condition_gaussian,
     initial_condition_powerlaw,
     kp_profile_storm,
+)
+from .losses import (
+    EnergyDependentLoss,
+    chorus_lifetime,
+    hiss_lifetime,
+    plasmapause_L,
 )
 from .boundary import (
     BoundaryCondition,
@@ -51,22 +59,48 @@ from .boundary import (
     build_boundary,
 )
 from .solver import RadialDiffusionSolver
-from .viz import plot_results, plot_dll_comparison
+from .metrics import (Comparison, bin_observations, compare, persistence,
+                      sample_model, skill_scores)
+from .viz import (
+    plot_results, plot_dll_comparison,
+    plot_psd_map,
+    plot_observations,
+    plot_orbits,
+    plot_profiles,
+    plot_time_series,
+    plot_boundary,
+    plot_comparison,
+    plot_scatter,
+    plot_skill,
+    plot_drivers,
+    plot_magnetopause,
+    plot_loss_vs_mu,
+    plot_loss_vs_energy,
+    plot_loss_map,
+    plot_dll_map,
+    plot_dll,
+    plot_sweep,
+    add_magnetopause,
+    add_plasmapause,
+    psd_limits,
+)
 
 
 from .load_rbsp import (initial_condition_from_rbsp,
                         rbsp_boundary_series)
 from .fixed_mu import (initial_condition_fixed_mu,
-                       fixed_mu_boundary_series, fixed_mu_energy,
+                       fixed_mu_boundary_series, fixed_mu_boundary,
+                       fixed_mu_energy,
                        mu_from_energy, fedu_psd_at_mu)
 
-from .sweep import run_mu_sweep
+from .spacecraft import SpacecraftFlux, combine
+from .sweep import run_mu_sweep, sweep_result
 
 try:  # single source of truth is pyproject.toml; resolved once installed
     from importlib.metadata import version as _version, PackageNotFoundError as _PNF
     __version__ = _version("radbelt1d")
 except _PNF:  # running from a source tree without installation
-    __version__ = "2.1.0+local"
+    __version__ = "2.2.0+local"
 
 __all__ = [
     # diffusion coefficients (the plug-point)
@@ -84,7 +118,13 @@ __all__ = [
     "model_label",
     # physics setup
     "loss_timescale",
+    "magnetopause_limit",
     "magnetopause_loss",
+    "shue_standoff",
+    "EnergyDependentLoss",
+    "chorus_lifetime",
+    "hiss_lifetime",
+    "plasmapause_L",
     "initial_condition_gaussian",
     "initial_condition_powerlaw",
     "kp_profile_storm",
@@ -100,16 +140,47 @@ __all__ = [
     # visualisation
     "plot_results",
     "plot_dll_comparison",
+    "plot_psd_map",
+    "plot_observations",
+    "plot_orbits",
+    "plot_profiles",
+    "plot_time_series",
+    "plot_boundary",
+    "plot_comparison",
+    "plot_scatter",
+    "plot_skill",
+    "plot_drivers",
+    "plot_magnetopause",
+    "plot_loss_vs_mu",
+    "plot_loss_vs_energy",
+    "plot_loss_map",
+    "plot_dll_map",
+    "plot_dll",
+    "plot_sweep",
+    "add_magnetopause",
+    "add_plasmapause",
+    "psd_limits",
+    # comparison with observations
+    "Comparison",
+    "bin_observations",
+    "compare",
+    "persistence",
+    "sample_model",
+    "skill_scores",
     # RBSP data (fixed-energy) -- loading itself is in radbelt1d.data_loader.rbsp_fesa
     "initial_condition_from_rbsp",
     "rbsp_boundary_series",
     # fixed-mu (90-degree) from FEDU -- loading itself is in radbelt1d.data_loader.rbsp_fedu
     "initial_condition_fixed_mu",
     "fixed_mu_boundary_series",
+    "fixed_mu_boundary",
     "fixed_mu_energy",
     "mu_from_energy",
     "fedu_psd_at_mu",
+    # common spacecraft format
+    "SpacecraftFlux",
+    "combine",
     # parallel sweep
-    "run_mu_sweep", 
+    "run_mu_sweep",
+    "sweep_result",
 ]
-    

@@ -20,6 +20,7 @@ import numpy as np
 from .solver import RadialDiffusionSolver
 from .boundary import flux_to_psd, TimeSeries, build_boundary
 from .diffusion import Ozeke, BrautigamAlbert, murphy_2023
+from .losses import EnergyDependentLoss
 from .fixed_mu import initial_condition_fixed_mu, fixed_mu_boundary_series
 
 # instantiate fresh per worker (avoids pickling model instances)
@@ -47,7 +48,10 @@ def _sweep_task(task):
     bc = build_boundary(ts, L_outer=task["L_outer"], smooth_hours=3.0)
 
     model = _MODEL_CTORS[task["model_key"]]()
-    solver = RadialDiffusionSolver(dll_model=model, **task["solver_kw"])
+    solver_kw = dict(task["solver_kw"])
+    if task["loss_model"] == "energy":
+        solver_kw["loss_model"] = EnergyDependentLoss(task["mu"])
+    solver = RadialDiffusionSolver(dll_model=model, **solver_kw)
     res = solver.solve(t_total_days=task["t_total"], f0=task["f0"],
                        drivers=drivers, f_outer_func=bc,
                        store_every=task["store_every"])
@@ -73,11 +77,12 @@ def _dispatch(tasks, n_jobs, verbose):
 
 def run_mu_sweep(fedu, mu_list, driver_data, models, *,
                  solver_kw, boundary_L, t_total, doy_start, epoch,
-                 boundary_tol=0.1, store_every=4, n_jobs=-1, verbose=10):
+                 boundary_tol=0.1, store_every=4, n_jobs=-1, verbose=10,
+                 loss_model="kp", boundary_fedu=None):
     """Run the fixed-mu model for each mu across `models`, in parallel.
 
     For each mu this builds the fixed-mu (90 deg) initial condition and a
-    fixed-mu RBSP-FEDU boundary at ``boundary_L`` (at energy E(boundary_L, mu)),
+    fixed-mu boundary at ``boundary_L`` (at energy E(boundary_L, mu)),
     then dispatches every (mu, model) solve to worker processes.
 
     Parameters
@@ -92,13 +97,16 @@ def run_mu_sweep(fedu, mu_list, driver_data, models, *,
         ``{name: (doy_array, value_array)}`` for every driver the models need,
         e.g. ``{"Kp": (kp_doy, kp), "Sym_H": (omni_doy, symh), ...}``. The raw
         arrays are picklable; the interpolators are rebuilt inside each worker.
+        Times are **day of year**, like ``fedu["doy"]``: with OMNI data use
+        ``omni.driver_arrays(time_axis="doy")``. A driver that does not
+        overlap the run raises ``ValueError``.
     models : list of str
         D_LL model keys: any of ``"ozeke"``, ``"brautigam_albert"``,
         ``"murphy_2023"``.
     solver_kw : dict
         ``dict(L_min, L_max, N_L, dt_hours)``; ``L_max`` should equal ``boundary_L``.
     boundary_L : float
-        Outer-boundary L (RBSP FEDU sampled near here for each mu).
+        Outer-boundary L (flux is sampled near here for each mu).
     t_total : float
         Simulation length in days.
     doy_start : float
@@ -113,6 +121,14 @@ def run_mu_sweep(fedu, mu_list, driver_data, models, *,
         Parallel workers (-1 = all cores; joblib convention).
     verbose : int
         joblib verbosity (progress printing).
+    loss_model : {"kp", "energy"}
+        ``"kp"`` (default) uses the solver's loss model, which gives every
+        ``mu`` the same lifetimes. ``"energy"`` uses
+        :class:`radbelt1d.losses.EnergyDependentLoss` for each ``mu``.
+    boundary_fedu : SpacecraftFlux, optional
+        Take the boundary from this spacecraft instead of ``fedu``, for example
+        archived GOES data (:mod:`radbelt1d.data_loader.goes_archive`) with
+        ``boundary_L=6.6``. The initial condition still comes from ``fedu``.
 
     Returns
     -------
@@ -131,15 +147,31 @@ def run_mu_sweep(fedu, mu_list, driver_data, models, *,
         raise ValueError(f"unknown model keys {sorted(unknown)}; "
                          f"choose from {sorted(_MODEL_CTORS)}")
 
+    if loss_model not in ("kp", "energy"):
+        raise ValueError("loss_model must be 'kp' or 'energy'")
+    for name, (doy, _) in driver_data.items():
+        if np.max(doy) < doy_start or np.min(doy) > doy_start + t_total:
+            raise ValueError(
+                f"driver '{name}' covers days {np.min(doy):.1f} to "
+                f"{np.max(doy):.1f}, outside the run (day of year "
+                f"{doy_start:.1f} to {doy_start + t_total:.1f}). Times must be "
+                f"day of year; use OMNIData.driver_arrays(time_axis='doy').")
+
     L_grid = np.linspace(solver_kw["L_min"], solver_kw["L_max"], solver_kw["N_L"])
     mu_list = list(mu_list)
+    if boundary_fedu is None:
+        boundary_fedu = fedu
+    elif boundary_fedu.get("year") != fedu.get("year"):
+        raise ValueError("fedu and boundary_fedu must count days from the "
+                         "same year")
+    source = ", ".join(getattr(boundary_fedu, "sources", ["RBSP"]))
 
     tasks = []
     for mu in mu_list:
         f0 = initial_condition_fixed_mu(fedu, L_grid, mu, doy_start)
         bnd_doy, bnd_flux, E_bnd = fixed_mu_boundary_series(
-            fedu, boundary_L, mu, tol=boundary_tol)
-        label = (f"RBSP 90deg FEDU @ L={boundary_L:g}, "
+            boundary_fedu, boundary_L, mu, tol=boundary_tol)
+        label = (f"{source} 90deg FEDU @ L={boundary_L:g}, "
                  f"E={E_bnd:.2f} MeV (mu={mu:.0f})")
         for model in models:
             tasks.append(dict(mu=mu, model_key=model, f0=f0,
@@ -147,7 +179,8 @@ def run_mu_sweep(fedu, mu_list, driver_data, models, *,
                               L_outer=boundary_L, label=label,
                               driver_data=driver_data, solver_kw=solver_kw,
                               t_total=t_total, doy_start=doy_start, epoch=epoch,
-                              store_every=store_every))
+                              store_every=store_every,
+                              loss_model=loss_model))
 
     results = _dispatch(tasks, n_jobs, verbose)
 
@@ -158,3 +191,24 @@ def run_mu_sweep(fedu, mu_list, driver_data, models, *,
     for mu in by_mu:
         by_mu[mu].sort(key=lambda p: order.get(p[0], 99))
     return by_mu
+
+
+def sweep_result(by_mu, mu, model, driver_data=None) -> dict:
+    """Return one run of :func:`run_mu_sweep` in the form ``solve`` returns.
+
+    The plotting and comparison functions take this form. ``t`` counts days
+    from the start of the run. Pass the sweep's ``driver_data`` to include the
+    drivers, which the magnetopause and lifetime plots need.
+    """
+    runs = {key: rest for key, *rest in by_mu[mu]}
+    if model not in runs:
+        raise KeyError(f"no {model!r} run at mu={mu}; have {sorted(runs)}")
+    doy, L, f = runs[model]
+    t = np.asarray(doy) - doy[0]
+    drivers = {}
+    for name, (when, values) in (driver_data or {}).items():
+        when, values = np.asarray(when, float), np.asarray(values, float)
+        good = np.isfinite(values)
+        drivers[name] = np.interp(doy, when[good], values[good])
+    return {"t": t, "L": L, "f": f, "drivers": drivers,
+            "Kp": drivers.get("Kp", np.full(t.size, np.nan))}

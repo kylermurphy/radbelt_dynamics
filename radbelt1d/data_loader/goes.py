@@ -84,6 +84,11 @@ GOES_LONGITUDES: dict[int, float] = {
     19: -75.2,    # GOES-East  (operational)
 }
 
+#: Integral >2 MeV flux divided by differential flux at 2 MeV, in MeV. Median of
+#: 37 days of GOES-16 MPS-HI data (Sep 2017, Mar 2018), which measures both; 80%
+#: of days with flux above 100 lie between 0.24 and 0.35.
+GT2MEV_WIDTH_MEV = 0.28
+
 #: SWPC JSON base URL.
 _SWPC_BASE = "https://services.swpc.noaa.gov/json"
 
@@ -193,7 +198,9 @@ def download_differential_electrons(
     -------
     channels : dict
         ``{channel_name: {'times': ndarray, 'flux': ndarray,
-                           'energy': str}}``
+                           'energy': str}}``. The flux is differential
+        particle flux, electrons / (cm^2 s sr keV), so multiply by 1000 before
+        :func:`radbelt1d.boundary.flux_to_psd`.
     """
     if period not in _DIFFERENTIAL_URLS:
         raise ValueError(f"period must be one of {list(_DIFFERENTIAL_URLS)}; "
@@ -256,17 +263,27 @@ def download_kp_index(
 # IRBEM L* at GOES
 # ---------------------------------------------------------------------------
 
-def goes_position_geo(satellite: int = 18) -> tuple[float, float, float]:
+def goes_position_geo(satellite: int = 18, longitude: Optional[float] = None
+                      ) -> tuple[float, float, float]:
     """Return GOES GEO Cartesian position (R_E) for a geosynchronous satellite.
 
     GOES sits in a circular equatorial geosynchronous orbit at 6.6 R_E; its
     geographic longitude is fixed (see :data:`GOES_LONGITUDES`).
     """
-    lon_rad = np.radians(GOES_LONGITUDES.get(satellite, -75.2))
+    if longitude is None:
+        longitude = GOES_LONGITUDES.get(satellite, -75.2)
+    lon_rad = np.radians(longitude)
     x = L_GEO * np.cos(lon_rad)
     y = L_GEO * np.sin(lon_rad)
     z = 0.0
     return x, y, z
+
+
+def _t89_inputs(kp: NDArray) -> dict:
+    """Return the inputs IRBEM expects; T89 reads only Kp, the rest are zero."""
+    keys = ("Dst", "dens", "velo", "Pdyn", "ByIMF", "BzIMF", "G1", "G2", "G3",
+            "W1", "W2", "W3", "W4", "W5", "W6", "AL")
+    return {"Kp": np.asarray(kp, float), **{k: np.zeros(len(kp)) for k in keys}}
 
 
 def compute_lstar_irbem(
@@ -275,6 +292,9 @@ def compute_lstar_irbem(
         ext_mag: str = "T89",
         alpha_deg: float = 90.0,
         batch_size: int = 50,
+        *,
+        longitude: Optional[float] = None,
+        kp: Optional[NDArray] = None,
 ) -> NDArray[np.floating]:
     """Compute L* at a GOES satellite position for a series of times via IRBEM.
 
@@ -289,11 +309,17 @@ def compute_lstar_irbem(
         GOES satellite number (determines longitude from :data:`GOES_LONGITUDES`).
     ext_mag : str
         Tsyganenko external field model: ``'T89'`` (Kp-driven, fastest),
-        ``'T96'``, ``'T01STORM'``, or ``'TS04'``.
+        ``'T96'``, ``'T01STORM'``, ``'TS04'``, or ``'OPQUIET'`` (no drivers;
+        the model behind L* in the Van Allen Probes ECT files).
     alpha_deg : float
         Equatorial pitch angle in degrees (90° = locally mirroring).
     batch_size : int
         Number of times per IRBEM batch call.
+    longitude : float, optional
+        Degrees east, overriding :data:`GOES_LONGITUDES`.
+    kp : ndarray, optional
+        Kp at each time, for ``ext_mag='T89'``. Without it SpacePy looks up
+        its own OMNI database, which has to be installed separately.
 
     Returns
     -------
@@ -307,7 +333,9 @@ def compute_lstar_irbem(
 
     n = len(times)
     lstar = np.full(n, np.nan)
-    x, y, z = goes_position_geo(satellite)
+    if kp is not None and ext_mag != "T89":
+        raise ValueError("kp only drives ext_mag='T89'")
+    x, y, z = goes_position_geo(satellite, longitude)
     print(f"  Computing L* for {n} times via IRBEM ({ext_mag}), "
           f"GOES-{satellite} at GEO ({x:.2f}, {y:.2f}, {z:.2f}) R_E…")
 
@@ -318,8 +346,9 @@ def compute_lstar_irbem(
         try:
             ticks = _spt.Ticktock(batch)
             coords = _spc.Coords([[x, y, z]] * len(batch), "GEO", "car")
-            res = _ib.get_Lstar(ticks, coords, [alpha_deg],
-                                extMag=ext_mag, options=[1, 0, 3, 0, 0])
+            omni = None if kp is None else _t89_inputs(kp[i0:i1])
+            res = _ib.get_Lstar(ticks, coords, [alpha_deg], extMag=ext_mag,
+                                options=[1, 0, 3, 0, 0], omnivals=omni)
             ls = res["Lstar"][:, 0]
             ls[ls < 0] = np.nan
             lstar[i0:i1] = ls
@@ -434,7 +463,7 @@ class GOESBoundary:
             cls,
             period: str = "7d",
             E_MeV: float = 2.0,
-            delta_E_MeV: float = 1.0,
+            delta_E_MeV: float = GT2MEV_WIDTH_MEV,
             L_outer: float = L_GEO,
             smooth_hours: float = 1.0,
             compute_lstar: bool = False,
@@ -452,7 +481,9 @@ class GOESBoundary:
         E_MeV : float
             Representative energy (MeV) for flux → PSD conversion.
         delta_E_MeV : float
-            Effective energy width for the integral channel (default 1 MeV).
+            Integral flux / differential flux at ``E_MeV``, i.e. the
+            e-folding energy of the spectrum. The default, 0.28 MeV, is
+            measured (:data:`GT2MEV_WIDTH_MEV`).
         L_outer : float
             Solver outer boundary L*. Used for L*-aware mapping when
             ``compute_lstar=True``.

@@ -151,6 +151,19 @@ def test_select_representative_energy_collapses_2d_grid():
     np.testing.assert_array_equal(out, energy_2d[1])
 
 
+def test_select_representative_energy_skips_records_with_few_channels():
+    """MagEIS days can start with 7 of 21 channels; the last ones are all fill."""
+    fill = -1e31
+    energy_2d = np.array([
+        [31.9, 54.4, fill, fill, fill],     # start of the day: low channels only
+        [1050., 1540., fill, fill, fill],   # another unit's channels in slots 0-1
+        [31.9, 54.4, 350., 600., fill],     # the usual record; last slot unused
+        [31.8, 54.3, 349., 599., fill],
+    ])
+    np.testing.assert_array_equal(_select_representative_energy(energy_2d),
+                                  energy_2d[2])
+
+
 def test_select_representative_energy_falls_back_when_all_bad():
     """If every record is fill, don't crash -- fall back to the first row."""
     fill = -1e31
@@ -237,3 +250,38 @@ def test_fetch_cached_stale_falls_back_on_network_error(tmp_path, monkeypatch):
     result = fetch_cached("http://example.invalid/data", cache_path,
                           cache_hours=1.0, binary=False)
     assert result == "stale content"
+
+
+# ---------------------------------------------------------------------------
+# Driver time axes
+# ---------------------------------------------------------------------------
+
+def test_omnidata_driver_arrays_day_of_year_axis():
+    omni = _make_omni_data()
+    omni.epoch = datetime(2017, 9, 1, tzinfo=_tz.utc)
+    assert omni.doy_start == 244.0
+    elapsed, _ = omni.driver_arrays()["Kp"]
+    doy, _ = omni.driver_arrays(time_axis="doy")["Kp"]
+    np.testing.assert_allclose(doy - elapsed, 244.0)
+    with pytest.raises(ValueError):
+        omni.driver_arrays(time_axis="hours")
+
+
+def test_sweep_rejects_drivers_on_the_wrong_time_axis():
+    """Elapsed days used to be clamped to the last value without a warning."""
+    from radbelt1d import run_mu_sweep
+    with pytest.raises(ValueError, match="day of year"):
+        run_mu_sweep({}, [500.0], {"Kp": (np.arange(30.0), np.ones(30))},
+                     ["ozeke"], solver_kw={}, boundary_L=5.5, t_total=30.0,
+                     doy_start=244.0, epoch=None)
+
+
+def test_omnidata_kp_max24_looks_back_one_day():
+    t = np.arange(72) / 24.0
+    kp = np.ones(72)
+    kp[10] = 7.0
+    omni = OMNIData(time=np.zeros(72), epoch=datetime(2017, 1, 1), t_days=t,
+                    fields={"kp": kp})
+    assert (omni.kp_max24[:10] == 1.0).all()
+    assert (omni.kp_max24[10:35] == 7.0).all()
+    assert (omni.kp_max24[35:] == 1.0).all()

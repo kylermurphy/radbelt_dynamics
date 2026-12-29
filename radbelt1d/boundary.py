@@ -27,7 +27,9 @@ and calling :func:`build_boundary` — the protocol and physics are shared.
 
 Physical units
 --------------
-  Flux   : electrons / (cm² s sr)     [integral or differential at E_MeV]
+  Flux   : electrons / (cm² s sr MeV) [differential, at E_MeV]
+           electrons / (cm² s sr)     [integral; needs delta_E_MeV]
+           Energy flux must be divided by energy first: radbelt1d.units
   Energy : MeV
   PSD    : (c/MeV/cm)³  = (MeV/c)⁻² cm⁻³   [standard radiation belt units]
   L*     : dimensionless (Roederer)
@@ -55,6 +57,9 @@ from numpy.typing import ArrayLike, NDArray
 
 #: Electron rest mass energy (MeV).
 M_E_C2_MEV: float = 0.511
+
+#: Speed of light (cm/s). Turns ``j / p^2`` into PSD in (c/MeV/cm)^3.
+C_CM_S: float = 2.99792458e10
 
 #: Dipole approximation L-shell for geosynchronous orbit.
 L_GEO: float = 6.6
@@ -86,24 +91,30 @@ class BoundaryCondition(Protocol):
 
 def flux_to_psd(j: ArrayLike, E_MeV: float = 2.0,
                 delta_E_MeV: float = 1.0) -> NDArray[np.floating]:
-    """Convert electron flux to phase space density: ``f = j / p²``.
+    """Convert electron flux to phase space density: ``f = j / (c p²)``.
 
     For a differential channel, ``delta_E_MeV`` should be 1 (default) as the
     flux is already differential. For an integral channel (e.g. GOES >2 MeV),
     ``delta_E_MeV`` approximates the effective spectral width contributing to
     the channel. The conversion is:
 
-        ``f = j / (p² × ΔE)``
+        ``f = j / (c × p² × ΔE)``
+
+    with ``p`` in MeV/c and ``c`` in cm/s, which gives ``f`` in the standard
+    (c/MeV/cm)³. (Before version 2.2 the factor ``1/c`` was missing, so values
+    were 2.998e10 times larger than the stated unit.)
 
     Parameters
     ----------
     j : array_like
-        Electron flux in electrons / (cm² s sr) [integral or differential].
+        Differential flux in electrons / (cm² s sr MeV), or integral flux in
+        electrons / (cm² s sr). A flux per keV must be multiplied by 1000.
     E_MeV : float
         Representative energy (MeV) used for the momentum calculation.
     delta_E_MeV : float
-        Effective energy width (MeV); use 1 MeV for the GOES >2 MeV channel
-        as a first-order approximation.
+        1 for differential flux. For an integral channel, the width that turns
+        it into differential flux: about 0.28 MeV for GOES >2 MeV (measured;
+        see :data:`radbelt1d.data_loader.goes.GT2MEV_WIDTH_MEV`).
 
     Returns
     -------
@@ -113,7 +124,7 @@ def flux_to_psd(j: ArrayLike, E_MeV: float = 2.0,
     j = np.asarray(j, dtype=float)
     gamma = 1.0 + E_MeV / M_E_C2_MEV
     p_MeVc = M_E_C2_MEV * np.sqrt(gamma ** 2 - 1.0)   # MeV/c
-    return j / (p_MeVc ** 2 * delta_E_MeV)
+    return j / (C_CM_S * p_MeVc ** 2 * delta_E_MeV)
 
 
 def psd_to_flux(f: ArrayLike, E_MeV: float = 2.0,
@@ -122,7 +133,7 @@ def psd_to_flux(f: ArrayLike, E_MeV: float = 2.0,
     f = np.asarray(f, dtype=float)
     gamma = 1.0 + E_MeV / M_E_C2_MEV
     p_MeVc = M_E_C2_MEV * np.sqrt(gamma ** 2 - 1.0)
-    return f * p_MeVc ** 2 * delta_E_MeV
+    return f * C_CM_S * p_MeVc ** 2 * delta_E_MeV
 
 
 # ---------------------------------------------------------------------------
@@ -163,18 +174,27 @@ class TimeSeries:
     def smooth(self, window_hours: float = 1.0) -> "TimeSeries":
         """Return a new :class:`TimeSeries` with a running-mean smoothed PSD.
 
-        The window is sized to the nearest number of samples; if fewer samples
-        than the window exist, the original PSD is returned unchanged.
+        Each sample becomes the mean of every finite sample within
+        ``window_hours / 2`` either side of it in *time*. Unevenly spaced
+        data (spacecraft crossings of one L*) therefore get the window that
+        was asked for, and the ends average over the part of the window that
+        holds data, so a constant series stays constant.
         """
         if window_hours <= 0 or len(self.psd) < 2:
             return self
-        # Estimate cadence from the median time step.
-        dt_hours = float(np.median(np.diff(self.t_days))) * 24.0
-        n = max(int(round(window_hours / dt_hours)), 1)
-        if n <= 1 or len(self.psd) <= n:
-            return self
-        kernel = np.ones(n) / n
-        smoothed = np.convolve(self.psd, kernel, mode="same")
+        t = np.asarray(self.t_days, dtype=float)
+        psd = np.asarray(self.psd, dtype=float)
+        good = np.isfinite(psd)
+        # The tolerance keeps samples on the window edge in on both sides.
+        half = 0.5 * window_hours / 24.0 + 1e-9
+        lo = np.searchsorted(t, t - half, side="left")
+        hi = np.searchsorted(t, t + half, side="right")
+        n = np.concatenate([[0], np.cumsum(good)])
+        total = np.concatenate([[0.0], np.cumsum(np.where(good, psd, 0.0))])
+        count = n[hi] - n[lo]
+        smoothed = np.where(count > 0,
+                            (total[hi] - total[lo]) / np.maximum(count, 1),
+                            np.nan)
         return TimeSeries(self.t_days, smoothed, self.epoch,
                           self.lstar, self.E_MeV, self.label)
 

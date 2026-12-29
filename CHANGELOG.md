@@ -41,9 +41,10 @@ earlier versions need updating.
 ### Fixed
 
 - **`mu` uses the magnetic field each spacecraft measured**, not a dipole: EMFISIS
-  for the Van Allen Probes and the GOES magnetometer for archived GOES. Observed
-  PSD at L* 4.5 to 5.5 in September 2017 rises by a median factor of 1.3 to 2.3,
-  depending on `mu`. All results change. `data.without_field()` gives the dipole.
+  for the Van Allen Probes and the GOES magnetometer for archived GOES. It is mapped
+  to the magnetic equator, where the modelled electrons mirror. Observed PSD at L*
+  4.5 to 5.5 in September 2017 rises by a median factor of 1.5 to 2.8, depending on
+  `mu`. All results change. `data.without_field()` gives the dipole.
 - **GOES 90-degree flux** comes from the telescope nearest 90 degrees to the measured
   field. It was always telescope 4, which looked at about 64 degrees that month.
 - **MagEIS channels near 3.5 and 4.0 MeV are no longer used.** They read several

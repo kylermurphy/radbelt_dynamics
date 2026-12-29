@@ -14,8 +14,8 @@ Physics (90 deg, dipole):
     E(L)  = sqrt(m0c2^2 + (pc)^2) - m0c2   kinetic energy [MeV]
 
 That is the energy in a dipole, which the model itself uses. For spacecraft data
-the same relation is applied with the field the spacecraft measured, when the
-data hold one (:func:`record_energy`).
+the same relation is applied with the field the spacecraft measured, mapped to
+the magnetic equator, when the data hold one (:func:`record_energy`).
 
 At each L you read the 90-degree flux at E(L) and convert f = j / p^2 (via the
 package's flux_to_psd at that local energy). Because E(L) sweeps a wide range,
@@ -44,11 +44,11 @@ def fixed_mu_energy(L_star, mu):
 
 
 def record_energy(data, mu):
-    """Kinetic energy [MeV] of a locally 90-deg electron at every record.
+    """Kinetic energy [MeV] of an equatorially mirroring electron, per record.
 
-    The first invariant is ``p^2 / (2 m B)`` with the field *at the
-    spacecraft*. If the data hold a measured field (``data["B"]``, gauss), that
-    is used, and records where it is missing give NaN and drop out. They are not
+    The first invariant is ``p^2 / (2 m B)`` with the field where the electron
+    mirrors, here the magnetic equator (K = 0). If the data hold a measured
+    field, mapped to the equator (``data["B"]``, gauss), that is used, and records where it is missing give NaN and drop out. They are not
     filled from the dipole, which would mix two different ``mu``. A spacecraft
     that measured no field at all uses the dipole at its L*. To force the dipole
     for everything, pass ``data.without_field()``.

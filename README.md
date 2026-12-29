@@ -168,9 +168,12 @@ and how the physics was checked, are in
 
 ### Magnetic field
 
-`mu` depends on the field at the spacecraft, so the loaders also fetch the field it
-measured: EMFISIS on the Van Allen Probes and the magnetometer on GOES-16 to
-GOES-19. It is stored as `data["B"]` (gauss) and used by every fixed-`mu` function.
+`mu` depends on the magnetic field, so the loaders also fetch the field each
+spacecraft measured: EMFISIS on the Van Allen Probes and the magnetometer on GOES-16
+to GOES-19. The model is for electrons that mirror at the magnetic equator, and the
+spacecraft is usually a few degrees off it, so the measurement is mapped there. The
+Van Allen Probes use the model field ratio in the MagEIS files, GOES a dipole ratio.
+The result is `data["B"]` (gauss), used by every fixed-`mu` function.
 Records without a measured field are left out, not filled from the dipole. For GOES
 it also picks the telescope that looks closest to 90 degrees from the field.
 
@@ -243,10 +246,10 @@ within a factor of 2), as the range over `mu` = 500, 1000, 2000 and 4000 MeV/G:
 
 | Boundary | Loss model | Brautigam & Albert | Ozeke | Murphy 2023 |
 |----------|------------|-----------|-------|-------------|
-| RBSP-B, L* 5.5 | Kp only | 161-354 | 290-577 | 503-974 |
-| RBSP-B, L* 5.5 | energy-dependent | 62-186 | 72-201 | 93-191 |
-| GOES-16, L* 6.6 | Kp only | 819-2858 | 2104-6455 | 1836-7383 |
-| GOES-16, L* 6.6 | energy-dependent | 327-631 | 819-1064 | 627-935 |
+| RBSP-B, L* 5.5 | Kp only | 112-314 | 222-526 | 429-949 |
+| RBSP-B, L* 5.5 | energy-dependent | 54-140 | 54-146 | 65-140 |
+| GOES-16, L* 6.6 | Kp only | 666-2695 | 1774-6691 | 1522-8855 |
+| GOES-16, L* 6.6 | energy-dependent | 252-596 | 657-969 | 509-1041 |
 
 - Energy-dependent losses have the lower error in all 24 pairs of runs.
 - The RBSP-B rows are not an independent test, because the boundary comes from the
@@ -254,8 +257,8 @@ within a factor of 2), as the range over `mu` = 500, 1000, 2000 and 4000 MeV/G:
   initial condition.
 - The GOES-16 runs come out too low. Much of that is the Kp-only shadowing limit:
   switching shadowing off (`apply_mp_shadow=False`) with Brautigam & Albert and
-  energy-dependent loss raises the correlation from 0.60 to 0.87 at `mu` = 1000,
-  and cuts the error from 562% to 308%.
+  energy-dependent loss raises the correlation from 0.62 to 0.90 at `mu` = 1000,
+  and cuts the error from 482% to 264%.
 - This is one storm. It does not rank the `D_LL` models in general.
 
 ## Real space-weather drivers: `radbelt1d.data_loader.omni`

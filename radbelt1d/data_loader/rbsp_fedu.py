@@ -39,11 +39,20 @@ Format, confirmed directly (not just from documentation) against real
 
 Magnetic field
 --------------
-``mu`` needs the field at the spacecraft. It is read from the EMFISIS
-magnetometer (Level 3, 4 s, |B| in nT), without the samples flagged as invalid,
-filled or taken during calibration. The pitch angles in the FEDU files are local
-ones, so the 90-degree bin and this field describe the same electrons, and the
-files' L* is also the one for locally 90-degree particles.
+The field strength is read from the EMFISIS magnetometer (Level 3, 4 s, |B| in
+nT), without the samples flagged as invalid, filled or taken during calibration.
+
+The model is for electrons that mirror at the magnetic equator (K = 0), so their
+``mu`` needs the field *there*, not at the probe, which is up to about 20 degrees
+off the equator. The measurement is mapped along the field line with the ratio
+``B_Eq / B_Calc`` that the MagEIS files give (Olson-Pfitzer quiet and IGRF, the
+same model as their L*). Using the unmapped field makes PSD at one L* jump from
+pass to pass with the probe's latitude; see ``docs/verification.md``.
+
+What is left out: the 90-degree bin holds electrons that mirror at the probe, so
+off the equator it reads slightly below the flux of those mirroring at the
+equator. In September 2017 that is about 1% at the median and 13-28% at the 95th
+percentile, near 600 keV.
 
 Channels that are left out
 --------------------------
@@ -248,6 +257,32 @@ def field_at(doy, field_doy, B, max_gap_days=60.0 / 86400.0):
     return np.where(near <= max_gap_days, np.interp(doy, field_doy, B), np.nan)
 
 
+def _load_equator_ratio(files_or_pattern, year):
+    """Model field at the magnetic equator / at the probe, as (doy, ratio).
+
+    Read from the MagEIS files, one value per flux record. NaN where the model
+    gives none.
+    """
+    import cdflib
+    files = (glob.glob(files_or_pattern, recursive=True)
+             if isinstance(files_or_pattern, str) else files_or_pattern)
+    doy, ratio = [], []
+    ref = np.datetime64(f"{year:04d}-01-01T00:00:00")
+    for f in sorted(str(f) for f in files):
+        cdf = cdflib.CDF(f)
+        at_probe = np.asarray(cdf.varget("B_Calc"), float)
+        at_equator = np.asarray(cdf.varget("B_Eq"), float)
+        good = (at_probe > 0) & (at_equator > 0)
+        ratio.append(np.where(good, at_equator / np.where(good, at_probe, 1.0),
+                              np.nan))
+        t = np.asarray(cdflib.cdfepoch.to_datetime(cdf.varget("Epoch")),
+                       dtype="datetime64[s]")
+        doy.append((t - ref) / np.timedelta64(1, "D") + 1.0)
+    doy, ratio = np.concatenate(doy), np.concatenate(ratio)
+    order = np.argsort(doy)                 # as in _load_instrument
+    return doy[order], ratio[order]
+
+
 def load_rbsp_fedu(mageis_glob, rept_glob, year, prefer="mageis",
                    source="RBSP", field_files=None):
     """Merged 90-deg FEDU spectrum from MagEIS (FEDU_CORR) + REPT (FEDU).
@@ -260,8 +295,8 @@ def load_rbsp_fedu(mageis_glob, rept_glob, year, prefer="mageis",
     base, with REPT's high-energy bins interpolated onto it. Where REPT has no
     sample within half an hour its bins are NaN. *source* names the spacecraft.
     *field_files* are EMFISIS Level-3 magnetometer files (any coordinates) for
-    the same days. With them the result holds the measured field ``B``, which is
-    then used to turn ``mu`` into energy.
+    the same days. With them the result holds ``B``, the measured field mapped to
+    the magnetic equator, which is then used to turn ``mu`` into energy.
     'prefer' sets which instrument wins the overlap ('mageis' -> crossover at
     MagEIS's top valid bin; 'rept' -> REPT from its bottom).
     """
@@ -308,7 +343,10 @@ def load_rbsp_fedu(mageis_glob, rept_glob, year, prefer="mageis",
 
     energy = np.concatenate([lo_e, add_e])
     flux = np.concatenate([lo_f, add_on_base], axis=1)
-    B = field_at(base_doy, *_load_field(field_files, year)) if field_files else None
+    B = None
+    if field_files:
+        B = (field_at(base_doy, *_load_field(field_files, year))
+             * _load_equator_ratio(mageis_glob, year)[1])
     return SpacecraftFlux(base_doy, base_L_star, energy, flux, source=source,
                           year=year, B=B)
 
@@ -415,8 +453,8 @@ def download_rbsp_fedu_range(t_start: datetime, t_end: datetime,
     for 3-25 September 2017.
 
     *measured_field* (default) also fetches the EMFISIS magnetometer data, about
-    1 MB per day, so that ``mu`` uses the field the spacecraft measured. Records
-    with no field within a minute are left out of fixed-``mu`` results. With
+    1 MB per day, so that ``mu`` uses the field the spacecraft measured, mapped
+    to the magnetic equator (see the module docstring). Records with no field within a minute are left out of fixed-``mu`` results. With
     ``False`` the dipole at each record's L* is used.
 
     Returns the same :class:`~radbelt1d.spacecraft.SpacecraftFlux` as

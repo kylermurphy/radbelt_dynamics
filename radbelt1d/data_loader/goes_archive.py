@@ -30,9 +30,16 @@ Choices and limits
   angles. They are worked out here from the GOES magnetometer. In each averaging
   bin the telescope looking closest to 90 degrees from the field is used, and
   bins where none is within 20 degrees are dropped. The measured |B| is kept for
-  converting ``mu`` to energy. In September 2017 GOES-16's field was tilted so far
+  converting ``mu`` to energy, after mapping it to the magnetic equator.
+  In September 2017 GOES-16's field was tilted so far
   that telescope 4 (straight up) looked at about 64 degrees, and telescope 1 was
   usually the right one.
+* **Mapping to the magnetic equator.** GOES is on the geographic equator, up to
+  9.5 degrees from the magnetic one. The field is multiplied by the dipole's ratio
+  for that latitude (:func:`equator_ratio`), 0.90 for GOES-16 in September 2017.
+  At seven dates that month the IGRF gives 0.88 and Olson-Pfitzer quiet 0.77-0.89,
+  lowest near midnight. T89 gives as little as 0.2 on the night side in the storm,
+  so the true equatorial field can then be much weaker than the one used here.
 * **Field quality.** NOAA's science-quality field files start on 2018-08-29.
   Before that only operational files exist. NOAA calls those unvalidated and asks
   users to contact the instrument team before publishing with them.
@@ -136,6 +143,16 @@ def read_goes_field_file(path: Union[str, Path]) -> dict:
     return dict(time=time, B=B * 1e-5)
 
 
+def equator_ratio(longitude: float) -> float:
+    """Dipole field at the magnetic equator / at a geostationary satellite.
+
+    ``longitude`` is in degrees east. The dipole axis is the IGRF's for 2020
+    (80.7 N, 72.7 W); it moves by about 0.05 degrees a year.
+    """
+    s = np.cos(np.radians(80.7)) * np.cos(np.radians(longitude + 72.7))
+    return float((1.0 - s ** 2) ** 3 / np.sqrt(1.0 + 3.0 * s ** 2))
+
+
 def telescope_pitch_angles(B, flipped=False):
     """Angle from the field (0 to 90 degrees) of each telescope, (n, 5).
 
@@ -169,18 +186,20 @@ def _average(doy, flux, samples, hours, start=None, n=None):
 
 def load_goes_mps(files: Iterable[Union[str, Path]], satellite: int,
                   telescope: Optional[int] = None, average_hours: float = 1.0,
-                  field_files: Optional[Iterable[Union[str, Path]]] = None
-                  ) -> SpacecraftFlux:
+                  field_files: Optional[Iterable[Union[str, Path]]] = None,
+                  longitude: Optional[float] = None) -> SpacecraftFlux:
     """Read daily MPS-HI files into a :class:`SpacecraftFlux` at L* = 6.6.
 
     With ``field_files`` (magnetometer files for the same days) the telescope
     nearest 90 degrees is used in every bin, unless ``telescope`` fixes one, and
-    the result holds the measured field. Without them telescope 4 is used.
+    the result holds the measured field, mapped to the magnetic equator for a
+    satellite at ``longitude`` (degrees east; default its usual station). Without
+    them telescope 4 is used.
     """
     files = sorted(map(str, files))
     if field_files and average_hours > 0:
         return _load_with_field(files, sorted(map(str, field_files)),
-                                satellite, telescope, average_hours)
+                                satellite, telescope, average_hours, longitude)
     if field_files:
         raise ValueError("field_files needs average_hours > 0")
     telescope = 4 if telescope is None else telescope
@@ -211,7 +230,8 @@ def _doy(time, year):
             / np.timedelta64(1, "s")) / 86400.0 + 1.0
 
 
-def _load_with_field(files, field_files, satellite, telescope, hours):
+def _load_with_field(files, field_files, satellite, telescope, hours,
+                     longitude):
     """:func:`load_goes_mps` with the measured field and pitch angles."""
     import h5py
     if not files:
@@ -268,9 +288,11 @@ def _load_with_field(files, field_files, satellite, telescope, hours):
     print(f"  GOES-{satellite} measured field: {bins - keep.sum()} of {bins} "
           f"averages dropped (no field, no flux, or no telescope within "
           f"{MAX_FROM_90:g} degrees of 90)")
+    if longitude is None:
+        longitude = goes_longitude(satellite, time.min().astype(datetime))
     return SpacecraftFlux(centre[keep], np.full(keep.sum(), L_GEO), energy,
                           flux[keep], source=f"GOES-{satellite}", year=year,
-                          B=mean[keep, 3])
+                          B=mean[keep, 3] * equator_ratio(longitude))
 
 
 def _list_month(satellite: int, year: int, month: int, cache_dir: Path,
@@ -344,7 +366,7 @@ def download_goes_range(t_start: datetime, t_end: datetime, satellite: int = 16,
     measured_field : bool
         Also fetch the GOES magnetometer data (about 1 MB per day), to choose the
         telescope nearest 90 degrees and to convert ``mu`` with the measured
-        field. ``False`` uses telescope 4 and the dipole.
+        field, mapped to the magnetic equator. ``False`` uses telescope 4 and the dipole.
     lstar : {"dipole", "OPQUIET", "T89"}
         ``"dipole"`` sets L* = 6.6. The others are field models that SpacePy
         uses to compute it: ``"OPQUIET"`` is the one in the Van Allen Probes
@@ -393,7 +415,7 @@ def download_goes_range(t_start: datetime, t_end: datetime, satellite: int = 16,
         print(f"  GOES-{satellite}: no measured field, so telescope 4 and the "
               f"dipole are used")
     data = load_goes_mps(files, satellite, telescope, average_hours,
-                         field_files)
+                         field_files, longitude)
     t0 = np.datetime64(t_start.replace(tzinfo=None))
     t1 = np.datetime64(t_end.replace(tzinfo=None))
     data = data.select((data.time >= t0) & (data.time <= t1))

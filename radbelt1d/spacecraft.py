@@ -41,8 +41,9 @@ class SpacecraftFlux(dict):
     year : int or None
         Year that ``doy`` counts from.
     B : ndarray (n,)
-        Magnetic field strength measured at the spacecraft, in **gauss** (1 G =
-        1e5 nT). NaN where it was not measured. It sets the energy that belongs
+        Magnetic field strength at the magnetic equator of the spacecraft's
+        field line, in **gauss** (1 G = 1e5 nT): the measured field, mapped there
+        by the loader. NaN where it was not measured. It sets the energy that belongs
         to a given ``mu``; see :func:`radbelt1d.fixed_mu.record_energy`.
     """
 

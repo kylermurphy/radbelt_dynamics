@@ -96,10 +96,18 @@ def weak_field(doy):
     return 0.75 + 0.1 * np.sin(2 * np.pi * doy)
 
 
+def equator_over_probe(doy):
+    """Field at the magnetic equator / at the probe; its orbit is tilted."""
+    return 0.8 + 0.2 * np.cos(2 * np.pi * (doy - 1.0) / 0.45)
+
+
 def fly_van_allen_probe(monkeypatch, mageis_units="per keV", field=None):
     """Four days of MagEIS and REPT files, each in its own units.
 
-    With ``field`` (a function of day of year), EMFISIS files are added.
+    With ``field`` (equatorial field / dipole, a function of day of year),
+    EMFISIS files are added. They hold the field at the probe, which is off the
+    magnetic equator. The MagEIS files give the ratio from a model whose own
+    field strength is 10% wrong.
     """
     doy = np.arange(1.0, 5.0, 1.0 / 720)
     L = 4.6 + 1.6 * np.sin(2 * np.pi * (doy - 1.0) / 0.375)
@@ -115,8 +123,11 @@ def fly_van_allen_probe(monkeypatch, mageis_units="per keV", field=None):
     j_rept[:, -2:] *= 1e3                   # integral, not differential
     text, publish = UNITS[mageis_units]
     orbit = {"Epoch": doy, "L_star": L, "FEDU_Alpha": alpha}
+    model = 1.1e9 * B_SURFACE / L ** 3
     files = {
-        "mageis": ({**orbit, "FEDU_Energy": E_mag * 1e3,
+        "mageis": ({**orbit, "B_Eq": model,
+                    "B_Calc": model / equator_over_probe(doy),
+                    "FEDU_Energy": E_mag * 1e3,
                     "FEDU_CORR": publish(j_mag, E_mag)[:, None] * pitch},
                    {"FEDU_CORR": text, "FEDU_Energy": "keV"}),
         "rept": ({**orbit, "FEDU_Energy": E_rept,
@@ -127,6 +138,7 @@ def fly_van_allen_probe(monkeypatch, mageis_units="per keV", field=None):
         fast = np.arange(1.0, 5.0, 1.0 / 4320)              # every 20 s
         B = field(fast) * B_SURFACE / (
             4.6 + 1.6 * np.sin(2 * np.pi * (fast - 1.0) / 0.375)) ** 3 * 1e9
+        B = B / equator_over_probe(fast)
         flags = {k: np.zeros(fast.size) for k in
                  ("magInvalid", "magFill", "calState")}
         for i, name in enumerate(flags):                    # spoil some samples
@@ -139,6 +151,15 @@ def fly_van_allen_probe(monkeypatch, mageis_units="per keV", field=None):
     return rbsp_fedu.load_rbsp_fedu(
         ["mageis"], ["rept"], 2017,
         field_files=None if field is None else ["emfisis"])
+
+
+def goes_equator_over_satellite():
+    """The same for GOES-16 at 89.5 W, from a dipole and its 2020 axis."""
+    def unit(lat, lon):
+        a, b = np.radians([lat, lon])
+        return np.array([np.cos(a) * np.cos(b), np.cos(a) * np.sin(b), np.sin(a)])
+    lat = np.arcsin(unit(80.7, -72.7) @ unit(0.0, -89.5))
+    return np.cos(lat) ** 6 / np.sqrt(1.0 + 3.0 * np.sin(lat) ** 2)
 
 
 TILT = 33.0         # degrees the field at GOES leans towards the Earth
@@ -177,6 +198,7 @@ def fly_goes(tmp_path, field=None):
         if field is not None:
             minute = 1.0 + day + (np.arange(1440) + 0.5) / 1440
             B = field(minute) * B_SURFACE / L_OUT ** 3 * 1e9
+            B = B / goes_equator_over_satellite()
             t = np.radians(TILT)
             epn = np.stack([B * np.sin(t), B * np.cos(t), 0.0 * B], axis=1)
             epn[100:110] = -9999.0
@@ -234,6 +256,32 @@ def test_measured_field_gives_the_true_psd_and_the_dipole_does_not(monkeypatch):
     np.testing.assert_allclose(psd, true_psd(1000.0, L, doy), rtol=0.05)
     doy, L, psd = fedu_psd_at_mu(data.without_field(), 1000.0)
     assert np.median(psd / true_psd(1000.0, L, doy)) < 0.6
+
+
+def test_psd_does_not_follow_the_probe_away_from_the_magnetic_equator(
+        monkeypatch):
+    """One L*, many passes: only time may change the PSD, not latitude."""
+    data = fly_van_allen_probe(monkeypatch, field=weak_field)
+    ratio = equator_over_probe(data["doy"])
+    assert ratio.min() < 0.65 and ratio.max() > 0.99
+
+    def off(d):
+        doy, L, psd = fedu_psd_at_mu(d, 1000.0)
+        return np.log(psd / true_psd(1000.0, L, doy))
+
+    assert np.std(off(data)) < 0.03
+    data["B"] = data["B"] / ratio                   # the field at the probe
+    assert np.std(off(data)) > 0.2
+
+
+def test_no_model_field_means_no_mapped_field(monkeypatch):
+    data = {"m": ({"Epoch": np.array([2.0, 1.0, 3.0]),
+                   "B_Calc": np.array([200.0, 100.0, -1e31]),
+                   "B_Eq": np.array([100.0, 90.0, 50.0])}, {})}
+    make_cdf(monkeypatch, data)
+    doy, ratio = rbsp_fedu._load_equator_ratio(["m"], 2017)
+    np.testing.assert_allclose(doy, [1.0, 2.0, 3.0])        # in time order
+    np.testing.assert_allclose(ratio, [0.9, 0.5, np.nan])
 
 
 def test_records_without_a_field_are_dropped_not_filled(monkeypatch):

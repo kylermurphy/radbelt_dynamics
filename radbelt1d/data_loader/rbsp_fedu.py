@@ -37,6 +37,14 @@ Format, confirmed directly (not just from documentation) against real
     Both are differential particle flux, 1 / (cm^2 s sr energy). The units are
     read from each file (see :mod:`radbelt1d.units`), not assumed.
 
+Magnetic field
+--------------
+``mu`` needs the field at the spacecraft. It is read from the EMFISIS
+magnetometer (Level 3, 4 s, |B| in nT), without the samples flagged as invalid,
+filled or taken during calibration. The pitch angles in the FEDU files are local
+ones, so the 90-degree bin and this field describe the same electrons, and the
+files' L* is also the one for locally 90-degree particles.
+
 Channels that are left out
 --------------------------
 * **MagEIS above 3 MeV** (centroids near 3.5 and 4.0 MeV). Fewer than 20% of
@@ -207,8 +215,41 @@ def _drop_bad_top_bins(energy, flux, rel_floor=1e-3):
     return energy[keep], flux[:, keep]
 
 
+def _load_field(files, year):
+    """EMFISIS Level-3 files -> (doy, |B| in gauss), flagged samples removed."""
+    import cdflib
+    doy, B = [], []
+    for f in sorted(str(f) for f in files):
+        cdf = cdflib.CDF(f)
+        value = np.asarray(cdf.varget("Magnitude"), float)
+        if _units(cdf, "Magnitude", "nT").strip().lower() != "nt":
+            raise ValueError(f"{f}: the magnetic field is not in nT")
+        good = value > 0
+        for flag in ("magInvalid", "magFill", "calState"):
+            good &= np.asarray(cdf.varget(flag)) == 0
+        t = np.asarray(cdflib.cdfepoch.to_datetime(cdf.varget("Epoch")),
+                       dtype="datetime64[ms]")
+        ref = np.datetime64(f"{year:04d}-01-01T00:00:00")
+        doy.append(((t - ref) / np.timedelta64(1, "D") + 1.0)[good])
+        B.append(value[good] * 1e-5)                        # nT -> G
+    doy, B = np.concatenate(doy), np.concatenate(B)
+    order = np.argsort(doy)
+    return doy[order], B[order]
+
+
+def field_at(doy, field_doy, B, max_gap_days=60.0 / 86400.0):
+    """Interpolate |B| to ``doy``; NaN with no sample within ``max_gap_days``."""
+    doy = np.asarray(doy, float)
+    if field_doy.size < 2:
+        return np.full(doy.shape, np.nan)
+    k = np.clip(np.searchsorted(field_doy, doy), 1, field_doy.size - 1)
+    near = np.minimum(np.abs(doy - field_doy[k - 1]),
+                      np.abs(doy - field_doy[k]))
+    return np.where(near <= max_gap_days, np.interp(doy, field_doy, B), np.nan)
+
+
 def load_rbsp_fedu(mageis_glob, rept_glob, year, prefer="mageis",
-                   source="RBSP"):
+                   source="RBSP", field_files=None):
     """Merged 90-deg FEDU spectrum from MagEIS (FEDU_CORR) + REPT (FEDU).
 
     *mageis_glob*/*rept_glob* are each either a glob pattern (str) matching
@@ -218,6 +259,9 @@ def load_rbsp_fedu(mageis_glob, rept_glob, year, prefer="mageis",
     L_star[N], energy[nE] MeV ascending, flux[N,nE] per MeV) on MagEIS's time
     base, with REPT's high-energy bins interpolated onto it. Where REPT has no
     sample within half an hour its bins are NaN. *source* names the spacecraft.
+    *field_files* are EMFISIS Level-3 magnetometer files (any coordinates) for
+    the same days. With them the result holds the measured field ``B``, which is
+    then used to turn ``mu`` into energy.
     'prefer' sets which instrument wins the overlap ('mageis' -> crossover at
     MagEIS's top valid bin; 'rept' -> REPT from its bottom).
     """
@@ -264,8 +308,9 @@ def load_rbsp_fedu(mageis_glob, rept_glob, year, prefer="mageis",
 
     energy = np.concatenate([lo_e, add_e])
     flux = np.concatenate([lo_f, add_on_base], axis=1)
+    B = field_at(base_doy, *_load_field(field_files, year)) if field_files else None
     return SpacecraftFlux(base_doy, base_L_star, energy, flux, source=source,
-                          year=year)
+                          year=year, B=B)
 
 
 # ---------------------------------------------------------------------------
@@ -276,10 +321,14 @@ _RBSP_BASE = "https://spdf.gsfc.nasa.gov/pub/data/rbsp/rbsp{probe}/l3/ect"
 _INSTRUMENT_DIR = {
     "rept": f"{_RBSP_BASE}/rept/sectors/rel03/{{year}}/",
     "mageis": f"{_RBSP_BASE}/mageis/sectors/rel03/{{year}}/",
+    "emfisis": "https://spdf.gsfc.nasa.gov/pub/data/rbsp/rbsp{probe}/l3/emfisis/"
+               "magnetometer/4sec/gse/{year}/",
 }
 _FILENAME_PATTERN = {
     "rept": r"rbsp{probe}_rel03_ect-rept-sci-l3_{date}_v[\d.]+\.cdf",
     "mageis": r"rbsp{probe}_rel03_ect-mageis-l3_{date}_v[\d.]+\.cdf",
+    "emfisis": r"rbsp-{probe}_magnetometer_4sec-gse_emfisis-l3_{date}"
+               r"_v[\d.]+\.cdf",
 }
 _FEDU_VAR = {"rept": "FEDU", "mageis": "FEDU_CORR"}
 _ENERGY_UNIT = {"rept": "MeV", "mageis": "keV"}
@@ -344,7 +393,8 @@ def download_rbsp_fedu_range(t_start: datetime, t_end: datetime,
                              cache_hours: float = 24.0 * 30,
                              max_days: int = 31,
                              prefer: str = "mageis",
-                             probe: str = "b") -> SpacecraftFlux:
+                             probe: str = "b",
+                             measured_field: bool = True) -> SpacecraftFlux:
     """Download (with caching), then merge, MagEIS+REPT FEDU for ``[t_start, t_end]``.
 
     One CDF per day per instrument is discovered (via the real, cached
@@ -363,6 +413,11 @@ def download_rbsp_fedu_range(t_start: datetime, t_end: datetime,
     and combines them, which doubles the volume. If only one probe has data
     the other is used alone and a line says so. Probe A has no MagEIS files
     for 3-25 September 2017.
+
+    *measured_field* (default) also fetches the EMFISIS magnetometer data, about
+    1 MB per day, so that ``mu`` uses the field the spacecraft measured. Records
+    with no field within a minute are left out of fixed-``mu`` results. With
+    ``False`` the dipole at each record's L* is used.
 
     Returns the same :class:`~radbelt1d.spacecraft.SpacecraftFlux` as
     :func:`load_rbsp_fedu`, ready for
@@ -395,12 +450,15 @@ def download_rbsp_fedu_range(t_start: datetime, t_end: datetime,
     loaded = []
     for p in probe:
         files = {"mageis": [], "rept": []}
+        if measured_field:
+            files["emfisis"] = []
         for day in _daterange(t_start, t_end):
             for instrument, found in files.items():
                 path = _download_one_day(instrument, day, cache_dir,
                                          cache_hours, p)
                 if path is not None:
                     found.append(path)
+        field_files = files.pop("emfisis", [])
         missing = [name for name, found in files.items() if not found]
         if missing:
             message = (f"no {' or '.join(missing)} FEDU files for "
@@ -414,7 +472,13 @@ def download_rbsp_fedu_range(t_start: datetime, t_end: datetime,
               f"{t_start.date()} .. {t_end.date()}")
         loaded.append(load_rbsp_fedu(files["mageis"], files["rept"],
                                      t_start.year, prefer=prefer,
-                                     source=f"RBSP-{p.upper()}"))
+                                     source=f"RBSP-{p.upper()}",
+                                     field_files=field_files))
+        if measured_field:
+            lost = np.isnan(loaded[-1]["B"]).mean()
+            print(f"  RBSP-{p.upper()} measured field: "
+                  + (f"missing for {100 * lost:.1f}% of records" if field_files
+                     else "no files, so mu will use the dipole"))
     if not loaded:
         raise RuntimeError(f"no RBSP FEDU files found in [{t_start}, {t_end}]")
     return combine(*loaded)

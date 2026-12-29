@@ -59,12 +59,9 @@ solution within 6% in absolute units. Each error below was planted in turn:
 
 ## Known approximations, not changed
 
-1. **Dipole field.** `mu` is computed with a dipole of 0.312 G. On six days of
-   September 2017 the field model in the RBSP files gives an equatorial field of
-   0.76 of that at L* 4.5 to 5.5 (0.92 at 2.5 to 3.5). Using the model field at the
-   spacecraft raises observed PSD there by a median factor of 1.3 to 2.2, depending
-   on `mu`. The 0.312 G value is also about 4.5% above the 2017 dipole; that alone
-   changes PSD by 10 to 25%.
+1. **Dipole in the loss model.** Spacecraft `mu` uses the measured field (below), but
+   `EnergyDependentLoss` still finds the electron's energy with a 0.312 G dipole.
+   That is about 4.5% above the 2017 dipole.
 2. **Off the equator** a locally 90-degree electron does not have K = 0. K reaches
    about 0.1 G^0.5 Re on this orbit.
 3. `load_rbsp` (FESA) and `GOESBoundary.from_swpc` work at one **energy**, not one
@@ -75,3 +72,34 @@ solution within 6% in absolute units. Each error below was planted in turn:
    boundary. That is a choice, not a derived value.
 6. OMNI hourly means are placed at the start of their hour, so drivers lead by half
    an hour.
+7. The archived GOES L* is still the label 6.6, whatever the field does.
+
+## Measured magnetic field
+
+| | Van Allen Probe B | GOES-16 |
+|---|---|---|
+| Source | EMFISIS Level 3, 4 s | Magnetometer Level 2, 1 min averages |
+| Unit in the file | nT | nT |
+| Gaps, 30 Aug to 1 Oct 2017 | None longer than a minute; 174 of 712,798 samples flagged | 54 of 792 hourly averages dropped (gap, or no telescope within 20 degrees of 90) |
+| Measured / dipole field, median | 0.79 to 0.81 at L* 4 to 6.5 | 0.97 at 6.6 |
+| Measured / model field in the file, median | 0.97 to 0.98 | - |
+| Quality | Science | **Unvalidated before 2018-08-29** |
+
+The FEDU pitch angles are local, so the 90-degree bin goes with the local measured
+field. For GOES the pitch angles are worked out from the field and the telescope
+directions. The product's ReadMe gives their order; the flux agrees with it, being
+highest in the telescope nearest 90 degrees and lowest in the one furthest away.
+
+Median change in observed PSD, measured field over dipole, September 2017:
+
+| `mu` (MeV/G) | L* 2.5-3.5 | 3.5-4.5 | 4.5-5.5 | 5.5-6.2 | GOES-16, 6.6 |
+|---|---|---|---|---|---|
+| 500 | 1.06 | 1.09 | 1.67 | 1.20 | 0.96 |
+| 1000 | 1.06 | 1.50 | 1.30 | 1.01 | 1.01 |
+| 2000 | 1.12 | 1.46 | 2.29 | 1.28 | 1.02 |
+| 4000 | 1.28 | 2.03 | 2.10 | 1.38 | 1.14 |
+
+Scores with the RBSP-B boundary go both ways. Scores with the GOES-16 boundary all
+get worse: the observations inside rise while the boundary hardly moves, so runs that
+were already too low fall further behind. GOES-16's fixed L* and the Kp-only
+magnetopause limit are the likely places to look next.

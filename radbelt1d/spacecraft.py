@@ -18,7 +18,7 @@ from typing import Optional
 import numpy as np
 from numpy.typing import NDArray
 
-_PER_RECORD = ("doy", "L_star", "source")
+_PER_RECORD = ("doy", "L_star", "source", "B")
 
 
 class SpacecraftFlux(dict):
@@ -40,10 +40,14 @@ class SpacecraftFlux(dict):
         Which spacecraft each record came from.
     year : int or None
         Year that ``doy`` counts from.
+    B : ndarray (n,)
+        Magnetic field strength measured at the spacecraft, in **gauss** (1 G =
+        1e5 nT). NaN where it was not measured. It sets the energy that belongs
+        to a given ``mu``; see :func:`radbelt1d.fixed_mu.record_energy`.
     """
 
     def __init__(self, doy, L_star, energy, flux, source="unknown",
-                 year: Optional[int] = None):
+                 year: Optional[int] = None, B=None):
         doy = np.asarray(doy, dtype=float)
         L_star = np.asarray(L_star, dtype=float)
         energy = np.asarray(energy, dtype=float)
@@ -53,17 +57,22 @@ class SpacecraftFlux(dict):
         source = np.asarray(source)
         if L_star.shape != doy.shape or source.shape != doy.shape:
             raise ValueError("doy, L_star and source must have the same length")
+        B = (np.full(doy.size, np.nan) if B is None
+             else np.asarray(B, dtype=float))
+        if B.shape != doy.shape:
+            raise ValueError("doy and B must have the same length")
         if flux.shape != (doy.size, energy.size):
             raise ValueError(f"flux has shape {flux.shape}, expected "
                              f"({doy.size}, {energy.size})")
         if np.any(np.diff(energy) <= 0):
             raise ValueError("energy must be ascending")
         super().__init__(doy=doy, L_star=L_star, energy=energy, flux=flux,
-                         source=source, year=year)
+                         source=source, year=year, B=B)
 
     def __reduce__(self):
         return (SpacecraftFlux, (self["doy"], self["L_star"], self["energy"],
-                                 self["flux"], self["source"], self["year"]))
+                                 self["flux"], self["source"], self["year"],
+                                 self["B"]))
 
     @property
     def sources(self) -> list[str]:
@@ -84,7 +93,13 @@ class SpacecraftFlux(dict):
         mask = np.asarray(mask)
         return SpacecraftFlux(self["doy"][mask], self["L_star"][mask],
                               self["energy"], self["flux"][mask],
-                              self["source"][mask], self["year"])
+                              self["source"][mask], self["year"],
+                              self["B"][mask])
+
+    def without_field(self) -> "SpacecraftFlux":
+        """Return a copy with no measured field, so ``mu`` uses the dipole."""
+        return SpacecraftFlux(self["doy"], self["L_star"], self["energy"],
+                              self["flux"], self["source"], self["year"])
 
     def only(self, source: str) -> "SpacecraftFlux":
         """Return the records of one spacecraft."""
@@ -127,4 +142,4 @@ def combine(*data: SpacecraftFlux) -> SpacecraftFlux:
     order = np.argsort(merged["doy"], kind="stable")
     return SpacecraftFlux(merged["doy"][order], merged["L_star"][order], energy,
                           np.concatenate(flux)[order], merged["source"][order],
-                          data[0]["year"])
+                          data[0]["year"], merged["B"][order])

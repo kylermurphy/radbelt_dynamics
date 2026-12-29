@@ -21,10 +21,11 @@ import pytest
 from scipy.special import jv, yv
 
 from radbelt1d import (RadialDiffusionSolver, fixed_mu_boundary, flux_to_psd,
-                       initial_condition_fixed_mu, psd_to_flux)
+                       SpacecraftFlux, combine, initial_condition_fixed_mu,
+                       psd_to_flux)
 from radbelt1d.data_loader import goes_archive, rbsp_fedu
 from radbelt1d.data_loader.rbsp_fesa import load_rbsp_fesa
-from radbelt1d.fixed_mu import fedu_psd_at_mu
+from radbelt1d.fixed_mu import fedu_psd_at_mu, record_energy
 from radbelt1d.units import energy_to_MeV, to_differential_flux
 
 # --- physics in SI, independent of the package ----------------------------
@@ -50,14 +51,15 @@ def true_psd(mu, L, doy):
     return 1e-7 * (mu / 1000.0) ** -3.0 * radial(L) / radial(L_OUT) * decay
 
 
-def spacecraft_flux(E_MeV, L, doy):
+def spacecraft_flux(E_MeV, L, doy, field=1.0):
     """Differential flux in electrons / (cm^2 s sr MeV) from the true PSD.
 
-    j dE = v f p^2 dp and v dp = dE, so j = p^2 f, all in SI.
+    j dE = v f p^2 dp and v dp = dE, so j = p^2 f, all in SI. ``field`` is the
+    field at the spacecraft divided by the dipole's.
     """
     E = E_MeV * MEV
     p2 = (E ** 2 + 2.0 * E * M_E * C ** 2) / C ** 2         # (kg m/s)^2
-    mu_SI = p2 / (2.0 * M_E * B_SURFACE / L ** 3)           # J/T
+    mu_SI = p2 / (2.0 * M_E * field * B_SURFACE / L ** 3)           # J/T
     f = true_psd(mu_SI / MEV * 1e-4, L, doy)                # (c/MeV/cm)^3
     f_SI = f * (C / (MEV * 1e-2)) ** 3
     return p2 * f_SI * MEV * 1e-4           # per m^2 per J -> per cm^2 per MeV
@@ -89,8 +91,16 @@ def make_cdf(monkeypatch, files):
             + np.round((e - 1.0) * 86400).astype("timedelta64[s]")))))
 
 
-def fly_van_allen_probe(monkeypatch, mageis_units="per keV"):
-    """Four days of MagEIS and REPT files, each in its own units."""
+def weak_field(doy):
+    """A field 25% below the dipole that also varies through the day."""
+    return 0.75 + 0.1 * np.sin(2 * np.pi * doy)
+
+
+def fly_van_allen_probe(monkeypatch, mageis_units="per keV", field=None):
+    """Four days of MagEIS and REPT files, each in its own units.
+
+    With ``field`` (a function of day of year), EMFISIS files are added.
+    """
     doy = np.arange(1.0, 5.0, 1.0 / 720)
     L = 4.6 + 1.6 * np.sin(2 * np.pi * (doy - 1.0) / 0.375)
     alpha = np.array([45.0, 90.0, 135.0])
@@ -98,8 +108,9 @@ def fly_van_allen_probe(monkeypatch, mageis_units="per keV"):
 
     E_mag = np.append(np.geomspace(0.03, 2.8, 40), [3.5, 4.0])
     E_rept = np.append(np.geomspace(1.8, 12.3, 25), [15.2, 20.0])
-    j_mag = spacecraft_flux(E_mag, L[:, None], doy[:, None])
-    j_rept = spacecraft_flux(E_rept, L[:, None], doy[:, None])
+    ratio = 1.0 if field is None else field(doy)[:, None]
+    j_mag = spacecraft_flux(E_mag, L[:, None], doy[:, None], ratio)
+    j_rept = spacecraft_flux(E_rept, L[:, None], doy[:, None], ratio)
     j_mag[:, -2:] *= 0.1                    # as measured: far below REPT
     j_rept[:, -2:] *= 1e3                   # integral, not differential
     text, publish = UNITS[mageis_units]
@@ -112,24 +123,49 @@ def fly_van_allen_probe(monkeypatch, mageis_units="per keV"):
                   "FEDU": j_rept[:, None] * pitch},
                  {"FEDU": UNITS["per MeV"][0], "FEDU_Energy": "MeV"}),
     }
+    if field is not None:
+        fast = np.arange(1.0, 5.0, 1.0 / 4320)              # every 20 s
+        B = field(fast) * B_SURFACE / (
+            4.6 + 1.6 * np.sin(2 * np.pi * (fast - 1.0) / 0.375)) ** 3 * 1e9
+        flags = {k: np.zeros(fast.size) for k in
+                 ("magInvalid", "magFill", "calState")}
+        for i, name in enumerate(flags):                    # spoil some samples
+            flags[name][1000 * (i + 1)] = 1
+            B[1000 * (i + 1)] *= 50.0
+        B[5000] = -1e31
+        files["emfisis"] = ({"Epoch": fast, "Magnitude": B, **flags},
+                            {"Magnitude": "nT"})
     make_cdf(monkeypatch, files)
-    return rbsp_fedu.load_rbsp_fedu(["mageis"], ["rept"], 2017)
+    return rbsp_fedu.load_rbsp_fedu(
+        ["mageis"], ["rept"], 2017,
+        field_files=None if field is None else ["emfisis"])
 
 
-def fly_goes(tmp_path):
-    """Four days of GOES files at L* = 6.6, in electrons/(cm^2 sr keV s)."""
+TILT = 33.0         # degrees the field at GOES leans towards the Earth
+
+
+def fly_goes(tmp_path, field=None):
+    """Four days of GOES files at L* = 6.6, in electrons/(cm^2 sr keV s).
+
+    With ``field``, magnetometer files are added, the field is tilted, and each
+    telescope sees sin^2 of its pitch angle, so only telescope 1 (35 degrees
+    north) is close to the 90-degree flux.
+    """
     h5py = pytest.importorskip("h5py")
     E = np.geomspace(0.07, 2.9, 10)
-    paths = []
+    paths, field_paths = [], []
+    look = np.radians([35.0, -35.0, 70.0, 0.0, -70.0])
+    seen = np.ones(5) if field is None else np.cos(look - np.radians(TILT)) ** 2
     for day in range(4):
         doy = 1.0 + day + (np.arange(288) + 0.5) / 288
-        flux = spacecraft_flux(E, L_OUT, doy[:, None]) / 1e3
+        ratio = 1.0 if field is None else field(doy)[:, None]
+        flux = spacecraft_flux(E, L_OUT, doy[:, None], ratio) / 1e3
         path = tmp_path / f"d{day}.nc"
         with h5py.File(path, "w") as nc:
             start = (np.datetime64("2017-01-01")
                      - np.datetime64("2000-01-01T12:00:00"))
             nc["time"] = start / np.timedelta64(1, "s") + (doy - 1.0) * 86400
-            nc["AvgDiffElectronFlux"] = np.repeat(flux[:, None], 5, axis=1)
+            nc["AvgDiffElectronFlux"] = flux[:, None] * seen[:, None]
             nc["AvgDiffElectronFlux"].attrs["units"] = np.bytes_(
                 b"electrons/(cm^2 sr keV s)")
             nc["DiffElectronEffectiveEnergy"] = np.tile(E * 1e3, (5, 1))
@@ -138,16 +174,30 @@ def fly_goes(tmp_path):
                                                              + (5, 10), 300)
             nc["DiffElectronDQFerrSum"] = np.zeros(flux.shape[:1] + (5, 10))
         paths.append(path)
-    return goes_archive.load_goes_mps(paths, satellite=16)
+        if field is not None:
+            minute = 1.0 + day + (np.arange(1440) + 0.5) / 1440
+            B = field(minute) * B_SURFACE / L_OUT ** 3 * 1e9
+            t = np.radians(TILT)
+            epn = np.stack([B * np.sin(t), B * np.cos(t), 0.0 * B], axis=1)
+            epn[100:110] = -9999.0
+            path = tmp_path / f"b{day}.nc"
+            with h5py.File(path, "w") as nc:
+                nc["time"] = start / np.timedelta64(1, "s") + (minute - 1) * 86400
+                nc["b_epn"] = epn
+                nc["b_epn"].attrs["units"] = np.bytes_(b"nT")
+            field_paths.append(path)
+    return goes_archive.load_goes_mps(paths, satellite=16,
+                                      field_files=field_paths or None)
 
 
 @pytest.mark.parametrize("mageis_units", ["per keV", "energy flux"])
 @pytest.mark.parametrize("mu", [1000.0, 3000.0])
+@pytest.mark.parametrize("field", [None, weak_field])
 def test_model_run_from_flux_matches_the_exact_solution(
-        monkeypatch, tmp_path, mu, mageis_units):
+        monkeypatch, tmp_path, mu, mageis_units, field):
     """Initial condition from RBSP, boundary from GOES, absolute PSD out."""
-    rbsp = fly_van_allen_probe(monkeypatch, mageis_units)
-    goes = fly_goes(tmp_path)
+    rbsp = fly_van_allen_probe(monkeypatch, mageis_units, field)
+    goes = fly_goes(tmp_path, field)
     solver = RadialDiffusionSolver(
         L_IN, L_OUT, 109, dt_hours=0.5, dll_model="brautigam_albert",
         loss_model=lambda L, d: np.full(np.shape(L), TAU))
@@ -175,6 +225,49 @@ def test_observed_psd_is_the_true_psd(monkeypatch, mu):
     doy, L, psd = fedu_psd_at_mu(fly_van_allen_probe(monkeypatch), mu)
     assert doy.size > 2000
     np.testing.assert_allclose(psd, true_psd(mu, L, doy), rtol=0.05)
+
+
+def test_measured_field_gives_the_true_psd_and_the_dipole_does_not(monkeypatch):
+    data = fly_van_allen_probe(monkeypatch, field=weak_field)
+    doy, L, psd = fedu_psd_at_mu(data, 1000.0)
+    assert doy.size > 2000
+    np.testing.assert_allclose(psd, true_psd(1000.0, L, doy), rtol=0.05)
+    doy, L, psd = fedu_psd_at_mu(data.without_field(), 1000.0)
+    assert np.median(psd / true_psd(1000.0, L, doy)) < 0.6
+
+
+def test_records_without_a_field_are_dropped_not_filled(monkeypatch):
+    data = fly_van_allen_probe(monkeypatch)
+    data["B"] = 1e-5 * np.ones(data["doy"].size)
+    data["B"][data["doy"] > 2.0] = np.nan
+    assert fedu_psd_at_mu(data, 100.0)[0].max(initial=0.0) <= 2.0
+    E = record_energy(data, 100.0)
+    assert np.isnan(E[data["doy"] > 2.0]).all()
+    # A spacecraft that never measured a field still uses the dipole.
+    both = combine(data, SpacecraftFlux(data["doy"], data["L_star"],
+                                        data["energy"], data["flux"], "other",
+                                        2017))
+    other = both["source"] == "other"
+    assert np.isfinite(record_energy(both, 100.0)[other]).all()
+    np.testing.assert_array_equal(
+        np.isnan(record_energy(both, 100.0)[~other]), np.isnan(data["B"]))
+
+
+def test_field_gaps_longer_than_a_minute_stay_empty():
+    t = np.array([0.0, 4.0, 8.0, 400.0]) / 86400
+    B = rbsp_fedu.field_at(np.array([2.0, 60.0, 200.0, 380.0, 470.0]) / 86400,
+                           t, np.array([1.0, 1.0, 1.0, 3.0]))
+    np.testing.assert_array_equal(np.isfinite(B), [1, 1, 0, 1, 0])
+
+
+def test_telescope_angles_and_yaw_flip():
+    """Field leaning 35 degrees to the Earth: telescope 1 is at 90 degrees."""
+    t = np.radians(35.0)
+    B = np.array([[np.sin(t), np.cos(t), 0.0]])
+    np.testing.assert_allclose(goes_archive.telescope_pitch_angles(B)[0],
+                               [90.0, 20.0, 55.0, 55.0, 15.0], atol=1e-6)
+    np.testing.assert_allclose(goes_archive.telescope_pitch_angles(B, True)[0],
+                               [20.0, 90.0, 15.0, 55.0, 55.0], atol=1e-6)
 
 
 @pytest.mark.parametrize("E", [0.03, 0.5, 2.0, 8.0])

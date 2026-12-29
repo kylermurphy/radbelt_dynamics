@@ -57,11 +57,17 @@ def loss_timescale(L: ArrayLike, drivers: Drivers) -> NDArray[np.floating]:
 
 
 def magnetopause_limit(drivers: Drivers) -> float:
-    """Largest L* that is not shadowed in the model: ``11.0 - 0.8 Kp``, >= 6.
+    """Largest L* that is not shadowed in the model.
 
-    This is the limit :func:`magnetopause_loss` applies. It depends on Kp only.
-    Compare it with :func:`shue_standoff`.
+    This is the limit :func:`magnetopause_loss` applies: ``drivers["LCDS"]`` if
+    given, a last closed drift shell from a magnetic field model
+    (:mod:`radbelt1d.drift_shell`), else ``11.0 - 0.8 Kp`` and at least 6.
     """
+    if "LCDS" in drivers:
+        limit = float(drivers["LCDS"])
+        if not np.isfinite(limit):
+            raise ValueError("drivers['LCDS'] is not finite; bridge gaps first")
+        return limit
     Kp = require_driver(drivers, "Kp", "magnetopause_limit")
     return max(11.0 - 0.8 * Kp, 6.0)
 

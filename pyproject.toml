@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "radbelt1d"
-version = "2.2.0"
+version = "2.3.0"
 description = "1D Fokker-Planck radial diffusion model for Earth's radiation belts, with a plug-and-play, driver-based D_LL interface."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -52,6 +52,8 @@ rbsp = ["cdflib>=1.0"]
 goes = ["requests>=2.0", "h5py>=3.0"]
 # Parallel mu sweeps (radbelt1d.sweep).
 sweep = ["joblib>=1.0"]
+# L* and the last closed drift shell in a field model (radbelt1d.drift_shell).
+lstar = ["spacepy>=0.5"]
 
 [project.urls]
 Homepage = "https://github.com/jonnyrae/radbelt_dynamics"

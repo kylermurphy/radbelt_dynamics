@@ -184,18 +184,21 @@ def add_magnetopause(ax, result, *, shue: bool = True,
     """Draw the magnetopause on an L*-time axis.
 
     The solid line is the limit the model uses, beyond which PSD is set to zero
-    (:func:`radbelt1d.physics.magnetopause_limit`). The dashed line is the
+    (:func:`radbelt1d.physics.magnetopause_limit`): the last closed drift shell if
+    the run was given one, else the limit from Kp. The dashed line is the
     subsolar distance of Shue et al. (1998) in Earth radii, drawn when the run
     has ``Pdyn`` and ``Bz``. The second is a distance, not an L*, so the two are
     not expected to coincide.
     """
     t = _when(result["t"], epoch)
     lines = []
-    Kp = _series(result, "Kp")
-    if Kp is not None:
-        limit = [magnetopause_limit({"Kp": k}) for k in Kp]
+    name = "LCDS" if _series(result, "LCDS") is not None else "Kp"
+    values = _series(result, name)
+    if values is not None:
+        limit = [magnetopause_limit({name: v}) for v in values]
         lines += ax.plot(t, limit, color="#111111", lw=2.0, drawstyle="steps-mid",
-                         label="Model shadowing limit (L*)")
+                         label=("Last closed drift shell (L*)" if name == "LCDS"
+                                else "Model shadowing limit (L*)"))
     Pdyn, Bz = _series(result, "Pdyn"), _series(result, "Bz")
     if shue and Pdyn is not None and Bz is not None:
         lines += ax.plot(t, shue_standoff(Pdyn, Bz), color="#257de0", lw=1.5,

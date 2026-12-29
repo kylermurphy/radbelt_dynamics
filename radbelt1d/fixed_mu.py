@@ -225,6 +225,29 @@ def fixed_mu_boundary(fedu, L_bnd, mu, t0_doy, *, tol=0.1, smooth_hours=3.0,
     return build_boundary(ts, smooth_hours=smooth_hours)
 
 
+def moving_boundary(fedu, mu, t0_doy, *, L_ref=6.6, smooth_hours=3.0, epoch=None):
+    """Outer boundary from a spacecraft whose L* changes, such as GOES.
+
+    Returns ``(f_outer_func, L_outer_func)`` for ``solve``: the PSD at fixed mu
+    and the L* where it was measured, both against days since ``t0_doy``. Every
+    record with an L* is used, unlike :func:`fixed_mu_boundary`, which takes only
+    those near one L*. Records on open drift shells (L* is NaN) are left out and
+    bridged, so use this together with a last closed drift shell
+    (:mod:`radbelt1d.drift_shell`) in the same field model.
+
+    ``L_ref`` matters only without a measured field: it is where the dipole
+    gives the energy.
+    """
+    ts = fixed_mu_boundary(fedu, L_ref, mu, t0_doy, tol=np.inf,
+                           smooth_hours=smooth_hours, epoch=epoch)
+    L_star = np.asarray(fedu["L_star"], float)
+    known = np.isfinite(L_star)
+    t, L_star = np.asarray(fedu["doy"], float)[known] - t0_doy, L_star[known]
+    order = np.argsort(t)
+    t, L_star = t[order], L_star[order]
+    return ts, lambda x: float(np.interp(x, t, L_star))
+
+
 def _flux_at_energies(energy, flux, E):
     """:func:`_flux_at_energy` for every record at once (one E per record)."""
     energy, flux, E = (np.asarray(a, float) for a in (energy, flux, E))

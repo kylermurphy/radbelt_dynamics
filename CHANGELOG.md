@@ -33,6 +33,10 @@ earlier versions need updating.
 - `fixed_mu_boundary`, `sweep_result`, `magnetopause_limit`, `shue_standoff`. The
   solver's result now includes `"drivers"`.
 - `examples/september_2017.py`: a real storm from data to scores and figures.
+- Four tutorial notebooks, on real September 2017 data: scoring a storm (`03`),
+  electron losses (`04`), the GOES boundary and the magnetopause (`05`), and adding
+  a spacecraft (`06`). `06` converts THEMIS energy flux to particle flux and finds
+  that only its channels below about 100 keV agree with Van Allen Probe B.
 
 ### Fixed
 

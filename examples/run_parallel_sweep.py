@@ -80,7 +80,7 @@ def _synthetic_fedu(doy_start: float = 10.0, doy_end: float = 14.0,
     amp = 2000.0 * (1.0 + 3.0 * storm)
     flux = amp[:, None] * (energy[None, :] / 0.3) ** -3.0
     flux *= 1.0 + 0.03 * rng.standard_normal(flux.shape)
-    return dict(doy=doy, L=L, energy=energy, flux=np.clip(flux, 1.0, None))
+    return dict(doy=doy, L_star=L, energy=energy, flux=np.clip(flux, 1.0, None))
 
 
 def main():

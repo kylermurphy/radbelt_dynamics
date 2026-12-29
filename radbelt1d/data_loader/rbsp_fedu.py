@@ -91,7 +91,7 @@ def _select_representative_energy(energy: np.ndarray) -> np.ndarray:
 
 
 def _load_fedu_file(path, fedu_var, energy_unit, year):
-    """One L3 file -> dict(doy[N], L[N], energy[nE] MeV, flux[N,nE] at 90 deg)."""
+    """One L3 file -> dict(doy[N], L_star[N], energy[nE] MeV, flux[N,nE] at 90 deg)."""
     import cdflib
     cdf = cdflib.CDF(path)
     fedu = np.asarray(cdf.varget(fedu_var), float)          # (time, alpha, energy)
@@ -178,7 +178,7 @@ def load_rbsp_fedu(mageis_glob, rept_glob, year, prefer="mageis"):
     *mageis_glob*/*rept_glob* are each either a glob pattern (str) matching
     local CDFs, or an explicit iterable of file paths.
 
-    Returns dict(doy[N], L[N], energy[nE] MeV ascending, flux[N,nE] per MeV),
+    Returns dict(doy[N], L_star[N], energy[nE] MeV ascending, flux[N,nE] per MeV),
     on MagEIS's time base, with REPT's high-energy bins interpolated onto it.
     'prefer' sets which instrument wins the overlap ('mageis' -> crossover at
     MagEIS's top valid bin; 'rept' -> REPT from its bottom).
@@ -291,7 +291,7 @@ def download_rbsp_fedu_range(t_start: datetime, t_end: datetime,
     one-per-day per instrument at ~30-50 MB each. Pass a larger value
     explicitly if you really want a longer range.
 
-    Returns the same ``dict(doy, L, energy, flux)`` shape as
+    Returns the same ``dict(doy, L_star, energy, flux)`` shape as
     :func:`load_rbsp_fedu`, ready for
     :func:`radbelt1d.fixed_mu.initial_condition_fixed_mu`,
     :func:`radbelt1d.fixed_mu.fixed_mu_boundary_series`, or

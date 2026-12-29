@@ -151,6 +151,36 @@ def test_storm_run_is_finite_and_nonnegative():
     assert (res["f"] >= 0.0).all()
 
 
+def _shadowed_run(dt_hours, L_max=8.0, **kw):
+    """One day at Kp = 7: the last closed drift shell is at L* = 6."""
+    solver = RadialDiffusionSolver(L_min=1.0, L_max=L_max,
+                                   N_L=int(round((L_max - 1.0) / 0.05)) + 1,
+                                   dt_hours=dt_hours, loss_model=_no_loss)
+    f0 = initial_condition_powerlaw(solver.L, f_ref=5e-5, L_ref=6.6, n=-3.0)
+    res = solver.solve(t_total_days=1.0, f0=f0, Kp_func=7.0,
+                       f_outer_func=5e-5, store_every=10 ** 9, **kw)
+    return solver.L, res["f"][-1]
+
+
+def test_shadowed_boundary_does_not_refill_the_belt():
+    """A shadowed outer boundary must not act as a source, so the result must
+    not depend on the timestep."""
+    L, coarse = _shadowed_run(0.25)
+    _, fine = _shadowed_run(0.025)
+    assert np.all(coarse[L > 6.0 + 1e-9] == 0.0)
+    for L_check in (4.0, 5.0, 5.5):
+        i = int(np.argmin(np.abs(L - L_check)))
+        assert coarse[i] == pytest.approx(fine[i], rel=0.05), f"L*={L_check}"
+
+
+def test_shadowing_leaves_a_closed_boundary_alone():
+    """With the whole grid inside the last closed drift shell, shadowing on
+    and off must give identical results."""
+    _, on = _shadowed_run(0.25, L_max=5.5)
+    _, off = _shadowed_run(0.25, L_max=5.5, apply_mp_shadow=False)
+    np.testing.assert_array_equal(on, off)
+
+
 # ---------------------------------------------------------------------------
 # Kp-based D_LL formalisms (now driver-based)
 # ---------------------------------------------------------------------------
@@ -171,6 +201,20 @@ def test_ozeke_component_toggles():
     np.testing.assert_allclose(e_only + b_only, full, rtol=1e-12)
     assert e_only[0] > b_only[0]
     assert np.all(Ozeke(include_electric=False, include_magnetic=False)(L, d) == 0.0)
+
+
+@pytest.mark.parametrize("L, Kp, d_e, d_b", [
+    # Worked out separately from Ozeke et al. (2014), Eqs. 23 (E) and 20 (B).
+    (4.0, 1.0, 1.88718e-3, 1.26572e-5),
+    (5.0, 3.0, 9.91457e-2, 1.31801e-3),
+    (6.6, 6.0, 2.81785e+1, 4.81945e-1),
+])
+def test_ozeke_matches_published_values(L, Kp, d_e, d_b):
+    L, d = np.array([L]), {"Kp": Kp}
+    np.testing.assert_allclose(
+        Ozeke(include_magnetic=False)(L, d), d_e, rtol=1e-4)
+    np.testing.assert_allclose(
+        Ozeke(include_electric=False)(L, d), d_b, rtol=1e-4)
 
 
 def test_dll_string_aliases_resolve():

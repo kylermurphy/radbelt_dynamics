@@ -10,7 +10,7 @@ that scatter into what the solver needs: a gridded initial condition
 
 For loading the raw CDFs into that scatter dict in the first place, see
 :func:`radbelt1d.data_loader.rbsp_fesa.load_rbsp_fesa`; this module only
-consumes its output (a ``dict(doy, L, flux, E_MeV, Lstar, mlt)``), so it has
+consumes its output (a ``dict(doy, L, L_star, flux, E_MeV, mlt)``), so it has
 no CDF/network dependency of its own.
 """
 
@@ -31,6 +31,9 @@ def _last_halforbit(doy, L_star, flux, t0, lookback_days=1.0, smooth=5, min_pts=
     brackets t0 (preferring data before it; if t0 sits at the very start of
     coverage it uses the first pass instead).
     """
+    # Drop records with no L* first: one NaN would poison the moving average.
+    good = np.isfinite(L_star)
+    doy, L_star, flux = doy[good], L_star[good], flux[good]
     order = np.argsort(doy)
     d, l, f = doy[order], L_star[order], flux[order]
 
@@ -59,7 +62,7 @@ def initial_condition_from_rbsp(rb, L_star_grid, t0_doy, *, delta_E_MeV=1.0,
                                 lookback_days=1.0):
     """Build f0 (PSD on L_grid) from the last RBSP half orbit before t0_doy.
 
-    rb       : dict from load_rbsp_fesa (needs 'doy', 'L', 'flux', 'E_MeV')
+    rb       : dict from load_rbsp_fesa (needs 'doy', 'L_star', 'flux', 'E_MeV')
     L_grid   : the solver's L array (solver.L)
     t0_doy   : window start as day-of-year (e.g. DOY_START)
 

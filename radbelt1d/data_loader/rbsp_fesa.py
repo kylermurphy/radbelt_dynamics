@@ -13,7 +13,7 @@ parses the raw CDFs).
 Usage:
     from radbelt1d.data_loader.rbsp_fesa import load_rbsp_fesa
     rb = load_rbsp_fesa("rbsp2017/**/*.cdf", target_E_MeV=2.0, year=2017)
-    # rb["doy"], rb["L"], rb["flux"], rb["E_MeV"], rb["Lstar"], rb["mlt"]
+    # rb["doy"], rb["L"], rb["flux"], rb["E_MeV"], rb["L_star"], rb["mlt"]
 """
 
 import glob
@@ -54,6 +54,7 @@ def load_rbsp_fesa(pattern, target_E_MeV, year):
     flux = np.concatenate(flux_all)
     L    = np.concatenate(L_all)
     Ls   = np.concatenate(Ls_all)
+    Ls   = np.where(Ls > 0, Ls, np.nan)                       # mask fill in L*
     mlt  = np.concatenate(mlt_all)
     doy = (t - ref) / np.timedelta64(1, "D") + 1.0
 
@@ -63,7 +64,7 @@ def load_rbsp_fesa(pattern, target_E_MeV, year):
     order = np.argsort(doy[good])
 
     return dict(
-        doy=doy[good][order], L=L[good][order], Lstar=Ls[good][order],
+        doy=doy[good][order], L=L[good][order], L_star=Ls[good][order],
         mlt=mlt[good][order], flux=flux[good][order],
         E_MeV=e_actual, n_files=len(files),
     )

@@ -158,7 +158,10 @@ class RadialDiffusionSolver:
             Store every ``store_every`` steps. The initial and final states are
             *always* stored regardless of this value.
         apply_mp_shadow : bool
-            Apply magnetopause shadowing each step.
+            Hold PSD at zero beyond the last closed drift shell
+            (:func:`radbelt1d.physics.magnetopause_loss`) during each step.
+            While the outer boundary itself is shadowed, ``f_outer_func`` is
+            ignored and the boundary is zero.
 
         Returns
         -------
@@ -209,6 +212,17 @@ class RadialDiffusionSolver:
             t_np1 = (n + 1) * self.dt
             env = driver_state(t_mid)
 
+            # Grid points beyond the last closed drift shell during this step.
+            # They are held at f = 0 *within* the implicit solve: zeroing them
+            # only afterwards lets the outer boundary refill them every step,
+            # which makes the result depend on dt.
+            if apply_mp_shadow:
+                shadowed = magnetopause_loss(
+                    self.L, np.ones(self.N_L), env) == 0.0
+                f[shadowed] = 0.0
+            else:
+                shadowed = np.zeros(self.N_L, dtype=bool)
+
             A_band, (B_sub, B_main, B_sup), s_minus, s_plus = self._coefficients(env)
 
             f_int = f[1:-1]
@@ -219,20 +233,26 @@ class RadialDiffusionSolver:
             # Dirichlet boundary contributions (CN averages old and new BC).
             f_R_old = f_outer_func(t_n)
             f_R_new = f_outer_func(t_np1)
+            if shadowed[-1]:
+                f_R_old = f_R_new = 0.0
             rhs[0] += s_minus[0] * (f_inner + f_inner)
             rhs[-1] += s_plus[-1] * (f_R_old + f_R_new)
 
             if source_func is not None:
                 rhs += self.dt * source_func(L_int, t_mid)
 
+            # Replace the equations of shadowed interior points with f = 0.
+            shadowed_int = shadowed[1:-1]
+            A_band[1, shadowed_int] = 1.0
+            A_band[0, 1:][shadowed_int[:-1]] = 0.0
+            A_band[2, :-1][shadowed_int[1:]] = 0.0
+            rhs[shadowed_int] = 0.0
+
             f_new_int = np.maximum(solve_banded((1, 1), A_band, rhs), 0.0)
 
             f[0] = f_inner
             f[1:-1] = f_new_int
             f[-1] = f_R_new
-
-            if apply_mp_shadow:
-                f = magnetopause_loss(self.L, f, env)
 
             step = n + 1
             if step in index_of:

@@ -159,6 +159,13 @@ f0 = initial_condition_fixed_mu(both, solver.L, mu, doy_start)
 bc = fixed_mu_boundary(goes, L_bnd=6.6, mu=mu, t0_doy=doy_start)
 ```
 
+Flux must be **differential particle flux**, electrons / (cm^2 s sr MeV). Some
+missions publish energy flux, integral flux or flux per keV instead. Pass the
+file's own unit text to `radbelt1d.units.to_differential_flux`, which converts
+what can be converted and refuses the rest. The units of every product used here,
+and how the physics was checked, are in
+[`docs/verification.md`](docs/verification.md).
+
 ## Electron losses
 
 | Model | Depends on | Use |
@@ -222,10 +229,10 @@ within a factor of 2), as the range over `mu` = 500, 1000, 2000 and 4000 MeV/G:
 
 | Boundary | Loss model | Brautigam & Albert | Ozeke | Murphy 2023 |
 |----------|------------|-----------|-------|-------------|
-| RBSP-B, L* 5.5 | Kp only | 176-294 | 335-501 | 660-932 |
-| RBSP-B, L* 5.5 | energy-dependent | 62-104 | 84-115 | 91-199 |
-| GOES-16, L* 6.6 | Kp only | 598-1343 | 1550-3562 | 1535-4633 |
-| GOES-16, L* 6.6 | energy-dependent | 164-338 | 279-668 | 406-745 |
+| RBSP-B, L* 5.5 | Kp only | 231-329 | 399-614 | 673-1541 |
+| RBSP-B, L* 5.5 | energy-dependent | 62-143 | 82-155 | 138-199 |
+| GOES-16, L* 6.6 | Kp only | 600-1685 | 1549-4137 | 1535-6526 |
+| GOES-16, L* 6.6 | energy-dependent | 203-341 | 518-668 | 464-843 |
 
 - Energy-dependent losses have the lower error in all 24 pairs of runs.
 - The RBSP-B rows are not an independent test, because the boundary comes from the
@@ -233,8 +240,8 @@ within a factor of 2), as the range over `mu` = 500, 1000, 2000 and 4000 MeV/G:
   initial condition.
 - The GOES-16 runs come out too low. Much of that is the Kp-only shadowing limit:
   switching shadowing off (`apply_mp_shadow=False`) with Brautigam & Albert and
-  energy-dependent loss raises the correlation from 0.67 to 0.93 at `mu` = 1000,
-  and cuts the error from 338% to 230%.
+  energy-dependent loss raises the correlation from 0.66 to 0.92 at `mu` = 1000,
+  and cuts the error from 341% to 242%.
 - This is one storm. It does not rank the `D_LL` models in general.
 
 ## Real space-weather drivers: `radbelt1d.data_loader.omni`
@@ -362,6 +369,7 @@ submodules are re-exported at the top level — import them explicitly.
 | `radbelt1d.boundary` | Boundary-condition protocol, flux↔PSD conversion, satellite-agnostic `TimeSeries`/`build_boundary` |
 | `radbelt1d.losses` | Energy-dependent chorus and hiss lifetimes, plasmapause |
 | `radbelt1d.spacecraft` | `SpacecraftFlux`, the common format for flux data, and `combine` |
+| `radbelt1d.units` | Converts a stated flux unit to differential flux per MeV |
 | `radbelt1d.metrics` | `compare` a run with data, skill scores, persistence baseline |
 | `radbelt1d.viz` | Plotting (see the table above) |
 | `radbelt1d.load_rbsp` | RBSP FESA physics: initial condition / boundary series from an already-loaded FESA dict |

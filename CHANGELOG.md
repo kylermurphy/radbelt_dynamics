@@ -36,6 +36,18 @@ earlier versions need updating.
 
 ### Fixed
 
+- **MagEIS channels near 3.5 and 4.0 MeV are no longer used.** They read several
+  times below REPT, and the ECT team's merged product drops them (Boyd et al.,
+  2019). Observed PSD at `mu` = 4000 MeV/G and L* 3.5 to 4.5 rises by a median
+  factor of 1.7. Runs at `mu` = 2000 and 4000 change; 500 and 1000 barely do.
+- **REPT channels at 15.2 and 20 MeV are no longer used.** They are integral, not
+  differential. The 1.8 MeV channel is left out below L* 2.8, where it is not valid.
+- **REPT zeros are kept.** They were replaced by values interpolated between the
+  samples that had counts, which filled the slot region.
+- **Real-time GOES >2 MeV flux** was divided by a width of 1 MeV. GOES-16 measures
+  0.28 MeV (0.24 to 0.35), so PSD from `GOESBoundary.from_swpc` rises 3.6 times.
+- **Units are read from each file** (`radbelt1d.units`). Energy flux is converted;
+  integral and omnidirectional flux raise an error.
 - **False dropouts in Van Allen Probes PSD.** The loader took the first record of
   each day as the MagEIS energy grid. Some days start with a record that lists
   only 7 or 14 of the 21 channels, and the rest were then dropped for the whole
@@ -67,6 +79,9 @@ earlier versions need updating.
 ### How it was checked
 
 - Unit tests for every item above; none need the network.
+- `tests/test_from_flux.py` starts from synthetic flux in each instrument's units
+  and compares a full run with an exact solution. The full record of the physics,
+  units and solver check is in [`docs/verification.md`](docs/verification.md).
 - Lifetimes: hiss matches the `rbamlib` package. Chorus is 57.6 times longer than
   in `rbamlib` 26.2, whose Kp scaling appears to have a misplaced factor; ours
   matches the wave amplitudes printed in arXiv:1909.08615, Table 1.

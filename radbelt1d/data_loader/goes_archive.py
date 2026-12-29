@@ -54,8 +54,10 @@ Choices and limits
   2017-12-15).
 * **L\\*.** The files hold no L*. The default is the dipole value, 6.6, which is
   only a label: on 6-8 September 2017 the T89 model puts GOES-16 anywhere from
-  L* 4.75 to 6.65. ``lstar="OPQUIET"`` or ``"T89"`` computes L* with SpacePy.
-  The Van Allen Probes files use the first of these (Olson-Pfitzer quiet).
+  L* 4.75 to 6.65. ``lstar="OPQUIET"``, ``"T89"`` or ``"T01S"`` computes L* with
+  SpacePy. The Van Allen Probes files use the first of these (Olson-Pfitzer
+  quiet). In T01S, GOES-16 ran from 4.2 to 7.9 that month; use it with
+  :func:`radbelt1d.moving_boundary`.
 """
 
 from __future__ import annotations
@@ -349,7 +351,7 @@ def goes_longitude(satellite: int, when: datetime) -> float:
 def download_goes_range(t_start: datetime, t_end: datetime, satellite: int = 16,
                         *, telescope: Optional[int] = None,
                         average_hours: float = 1.0, measured_field: bool = True,
-                        lstar: str = "dipole", kp=None,
+                        lstar: str = "dipole", kp=None, omni=None,
                         longitude: Optional[float] = None,
                         cache_dir: Optional[Union[str, Path]] = None,
                         cache_hours: float = 24.0 * 30) -> SpacecraftFlux:
@@ -367,14 +369,19 @@ def download_goes_range(t_start: datetime, t_end: datetime, satellite: int = 16,
         Also fetch the GOES magnetometer data (about 1 MB per day), to choose the
         telescope nearest 90 degrees and to convert ``mu`` with the measured
         field, mapped to the magnetic equator. ``False`` uses telescope 4 and the dipole.
-    lstar : {"dipole", "OPQUIET", "T89"}
+    lstar : {"dipole", "OPQUIET", "T89", "T01S"}
         ``"dipole"`` sets L* = 6.6. The others are field models that SpacePy
         uses to compute it: ``"OPQUIET"`` is the one in the Van Allen Probes
-        files, ``"T89"`` follows ``kp``. GOES then moves in L* with local time
-        and activity, so choose a boundary L* it actually visits.
+        files, ``"T89"`` follows ``kp``, ``"T01S"`` follows the solar wind and
+        Dst in ``omni``. GOES then moves in L* with local time and activity, so
+        choose a boundary L* it actually visits, or let the boundary move
+        (:func:`radbelt1d.fixed_mu.moving_boundary`). T01S takes a few minutes
+        a month; L* is NaN where the drift shell is open.
     kp : callable, optional
         ``kp(t_days)`` with ``t_days`` counted from ``t_start``, for example
         ``omni.drivers()["Kp"]``. Required for ``lstar="T89"``.
+    omni : OMNIData, optional
+        Covering ``t_start`` to ``t_end``. Required for ``lstar="T01S"``.
     longitude : float, optional
         Degrees east, if the satellite was not at its usual station.
     cache_dir, cache_hours
@@ -384,8 +391,10 @@ def download_goes_range(t_start: datetime, t_end: datetime, satellite: int = 16,
         raise ValueError("the archive holds GOES-16 to GOES-19")
     if t_end <= t_start:
         raise ValueError(f"t_end ({t_end}) must be after t_start ({t_start})")
-    if lstar not in ("dipole", "OPQUIET", "T89"):
-        raise ValueError("lstar must be 'dipole', 'OPQUIET' or 'T89'")
+    if lstar not in ("dipole", "OPQUIET", "T89", "T01S"):
+        raise ValueError("lstar must be 'dipole', 'OPQUIET', 'T89' or 'T01S'")
+    if lstar == "T01S" and omni is None:
+        raise ValueError("lstar='T01S' needs omni, an OMNIData for these dates")
     if lstar == "T89" and kp is None:
         raise ValueError("lstar='T89' needs kp, e.g. omni.drivers()['Kp']")
     cache_dir = (Path(cache_dir) if cache_dir is not None
@@ -427,10 +436,18 @@ def download_goes_range(t_start: datetime, t_end: datetime, satellite: int = 16,
         t_days = (data.time - t0) / np.timedelta64(1, "s") / 86400.0
         if longitude is None:
             longitude = goes_longitude(satellite, t_start)
-        data["L_star"] = compute_lstar_irbem(
-            data.time.astype(object), satellite, ext_mag=lstar,
-            longitude=longitude, kp=(np.array([kp(t) for t in t_days])
-                                     if lstar == "T89" else None))
+        if lstar == "T01S":
+            from ..drift_shell import field_inputs, lstar as model_lstar
+            from .goes import goes_position_geo
+            place = goes_position_geo(satellite, longitude)
+            data["L_star"] = model_lstar(
+                data.time, np.tile(place, (data["doy"].size, 1)),
+                field_inputs(omni), "T01S")
+        else:
+            data["L_star"] = compute_lstar_irbem(
+                data.time.astype(object), satellite, ext_mag=lstar,
+                longitude=longitude, kp=(np.array([kp(t) for t in t_days])
+                                         if lstar == "T89" else None))
     print(f"  GOES-{satellite}: {len(files)} days, {data['doy'].size} records, "
           f"L* {np.nanmin(data['L_star']):.2f}-{np.nanmax(data['L_star']):.2f}")
     return data

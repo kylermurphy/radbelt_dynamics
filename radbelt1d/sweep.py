@@ -54,7 +54,9 @@ def _sweep_task(task):
     solver = RadialDiffusionSolver(dll_model=model, **solver_kw)
     res = solver.solve(t_total_days=task["t_total"], f0=task["f0"],
                        drivers=drivers, f_outer_func=bc,
-                       store_every=task["store_every"])
+                       store_every=task["store_every"],
+                       L_outer_func=(None if task["position"] is None
+                                     else _interp(*task["position"])))
     doy = t0 + np.array(res["t"])
     return (task["mu"], task["model_key"], doy, solver.L, np.array(res["f"]))
 
@@ -78,7 +80,7 @@ def _dispatch(tasks, n_jobs, verbose):
 def run_mu_sweep(fedu, mu_list, driver_data, models, *,
                  solver_kw, boundary_L, t_total, doy_start, epoch,
                  boundary_tol=0.1, store_every=4, n_jobs=-1, verbose=10,
-                 loss_model="kp", boundary_fedu=None):
+                 loss_model="kp", boundary_fedu=None, moving=False):
     """Run the fixed-mu model for each mu across `models`, in parallel.
 
     For each mu this builds the fixed-mu (90 deg) initial condition and a
@@ -129,6 +131,9 @@ def run_mu_sweep(fedu, mu_list, driver_data, models, *,
         Take the boundary from this spacecraft instead of ``fedu``, for example
         archived GOES data (:mod:`radbelt1d.data_loader.goes_archive`) with
         ``boundary_L=6.6``. The initial condition still comes from ``fedu``.
+    moving : bool
+        Apply the boundary at the L* each record was measured at instead of at
+        ``boundary_L`` (:func:`radbelt1d.fixed_mu.moving_boundary`).
 
     Returns
     -------
@@ -166,11 +171,16 @@ def run_mu_sweep(fedu, mu_list, driver_data, models, *,
                          "same year")
     source = ", ".join(getattr(boundary_fedu, "sources", ["RBSP"]))
 
+    position = None
+    if moving:
+        order = np.argsort(boundary_fedu["doy"])
+        position = (boundary_fedu["doy"][order], boundary_fedu["L_star"][order])
     tasks = []
     for mu in mu_list:
         f0 = initial_condition_fixed_mu(fedu, L_grid, mu, doy_start)
         bnd_doy, bnd_flux, E_bnd = fixed_mu_boundary_series(
-            boundary_fedu, boundary_L, mu, tol=boundary_tol)
+            boundary_fedu, boundary_L, mu,
+            tol=np.inf if moving else boundary_tol)
         label = (f"{source} 90deg FEDU @ L={boundary_L:g}, "
                  f"E={E_bnd:.2f} MeV (mu={mu:.0f})")
         for model in models:
@@ -180,7 +190,7 @@ def run_mu_sweep(fedu, mu_list, driver_data, models, *,
                               driver_data=driver_data, solver_kw=solver_kw,
                               t_total=t_total, doy_start=doy_start, epoch=epoch,
                               store_every=store_every,
-                              loss_model=loss_model))
+                              loss_model=loss_model, position=position))
 
     results = _dispatch(tasks, n_jobs, verbose)
 

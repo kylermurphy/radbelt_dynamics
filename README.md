@@ -129,7 +129,9 @@ The outer boundary is anything callable as `bc(t_days) -> float`
   past events: `download_goes_range(t_start, t_end, satellite=16)` fetches
   5-minute MPS-HI electron flux (75 keV to 2.9 MeV, GOES-16 to GOES-19, from
   2017) from NOAA's archive, about 0.3 MB per day. L* is set to 6.6 unless you
-  ask for a field model with `lstar="OPQUIET"` or `"T89"` (needs `spacepy`).
+  ask for a field model with `lstar="OPQUIET"`, `"T89"` or `"T01S"` (needs
+  `spacepy`). See [Magnetopause and GOES L*](#magnetopause-and-goes-l) for why
+  that matters.
 - **RBSP** — builds initial conditions and boundary series from Van Allen
   Probes ECT-REPT FESA (fixed-energy, `radbelt1d.load_rbsp`) or merged
   MagEIS+REPT FEDU (fixed first-invariant `mu`, the physically correct
@@ -200,6 +202,60 @@ the last 24 hours. The limits of the fits are listed in `radbelt1d.losses`.
 
 ![Loss rate against mu at each L*](docs/figures/loss_vs_mu.png)
 
+## Magnetopause and GOES L*
+
+Electrons on drift paths that cross the magnetopause are lost. The solver empties
+every L* beyond a limit. By default that is `max(11 - 0.8 Kp, 6)`, from Kp alone.
+Give the run an `"LCDS"` driver and it uses the **last closed drift shell** instead:
+the largest L* whose drift path still closes in a magnetic field model driven by the
+measured solar wind.
+
+GOES has the same problem. Its L* is not 6.6: in the storm-time model T01S it ranged
+from 4.2 to 7.9 in September 2017. `moving_boundary` puts the GOES measurement at
+the L* where it was made, instead of at the edge of the grid.
+
+```python
+from radbelt1d import moving_boundary
+from radbelt1d.drift_shell import last_closed_drift_shell
+
+omni  = OMNIData.from_range(t_start, t_end)
+goes  = download_goes_range(t_start, t_end, 16, lstar="T01S", omni=omni)
+shell = last_closed_drift_shell(omni)                   # field="T01S" or "T89"
+
+f_outer, L_outer = moving_boundary(goes, mu, doy_start)
+drivers = {**omni.drivers(include_kp_max24=True), "LCDS": shell.driver()}
+result = solver.solve(30.0, f0, drivers=drivers,
+                      f_outer_func=f_outer, L_outer_func=L_outer)
+```
+
+In a sweep, pass `moving=True` and put `shell.driver_array()` in `driver_data`. Both
+need `spacepy` (`pip install -e ".[lstar]"`). On 4 cores a month takes about 20
+minutes for the shell and 3 for GOES in T01S, once; the results are cached.
+If `omni` starts before the run, pass `shell.driver(offset_days)`.
+
+![Kp limit, last closed drift shell and GOES-16 L*](docs/figures/goes_lstar.png)
+
+**Use the two together.** In September 2017 the last closed drift shell made runs
+worse while GOES was still held at 6.6, and the moving boundary was the larger
+improvement (Brautigam & Albert, energy-dependent loss, error in percent against Van
+Allen Probe B):
+
+| GOES L* | Limit | `mu` 500 | 1000 | 2000 | 4000 |
+|---------|-------|------|------|------|------|
+| 6.6 | Kp (default) | 252 | 481 | 596 | 530 |
+| 6.6 | last closed shell | 305 | 558 | 707 | 634 |
+| 6.6 | none | 120 | 263 | 359 | 341 |
+| T01S | Kp | 71 | 136 | 191 | 207 |
+| T01S | last closed shell | 80 | 185 | 244 | 240 |
+| T01S | none | 61 | 104 | 161 | 195 |
+
+No limit at all scores best here. GOES measures the dropouts itself, so with a
+moving boundary they enter the run anyway, and a sharp limit removes more on top. This
+is one storm, and all these runs are still too low. The caveats are in
+[`docs/verification.md`](docs/verification.md#last-closed-drift-shell-and-goes-l).
+
+![PSD at L* 4 and 5 for three of these runs](docs/figures/goes_lstar_runs.png)
+
 ## Plotting, comparison and skill scores
 
 ```python
@@ -255,10 +311,10 @@ within a factor of 2), as the range over `mu` = 500, 1000, 2000 and 4000 MeV/G:
 - The RBSP-B rows are not an independent test, because the boundary comes from the
   same spacecraft as the observations. In the GOES-16 rows RBSP-B supplies only the
   initial condition.
-- The GOES-16 runs come out too low. Much of that is the Kp-only shadowing limit:
-  switching shadowing off (`apply_mp_shadow=False`) with Brautigam & Albert and
-  energy-dependent loss raises the correlation from 0.62 to 0.90 at `mu` = 1000,
-  and cuts the error from 482% to 264%.
+- The GOES-16 runs come out too low, mostly because GOES is held at L* 6.6 and
+  because of the Kp-only shadowing limit. Letting the boundary move with GOES's L*
+  cuts the error by more than half; see
+  [Magnetopause and GOES L*](#magnetopause-and-goes-l).
 - This is one storm. It does not rank the `D_LL` models in general.
 
 ## Real space-weather drivers: `radbelt1d.data_loader.omni`
@@ -385,6 +441,7 @@ submodules are re-exported at the top level — import them explicitly.
 | `radbelt1d.physics` | Kp-only loss timescale, magnetopause shadowing, initial conditions, synthetic Kp storm profile |
 | `radbelt1d.boundary` | Boundary-condition protocol, flux↔PSD conversion, satellite-agnostic `TimeSeries`/`build_boundary` |
 | `radbelt1d.losses` | Energy-dependent chorus and hiss lifetimes, plasmapause |
+| `radbelt1d.drift_shell` | L* and the last closed drift shell in a magnetic field model (needs SpacePy) |
 | `radbelt1d.spacecraft` | `SpacecraftFlux`, the common format for flux data, and `combine` |
 | `radbelt1d.units` | Converts a stated flux unit to differential flux per MeV |
 | `radbelt1d.metrics` | `compare` a run with data, skill scores, persistence baseline |
@@ -428,8 +485,9 @@ see [`notebooks/`](notebooks/):
   `mu`, energy and Kp set electron lifetimes, a check against exact decay,
   and what three loss choices do to the September 2017 storm.
 - [`05_goes_boundary.ipynb`](notebooks/05_goes_boundary.ipynb) — an outer
-  boundary from archived GOES-16 data, where GOES really is in `L*`, and why
-  magnetopause shadowing makes those runs come out low.
+  boundary from archived GOES-16 data, where GOES really is in `L*`, why
+  magnetopause shadowing makes those runs come out low, and what a moving boundary
+  and a last closed drift shell change.
 - [`06_add_a_spacecraft.ipynb`](notebooks/06_add_a_spacecraft.ipynb) — write
   a loader for a new mission (THEMIS-D): a table for converting energy flux
   and other units to particle flux, computing `L*`, checking against the Van
@@ -438,7 +496,8 @@ see [`notebooks/`](notebooks/):
 All notebooks use real data for September 2017 and need network access on the
 first run. They share one cache, `data_cache/` (described above), so the
 roughly 3 GB of Van Allen Probes files are downloaded once. They need the
-`rbsp` extra. `05` also needs `goes`, and `06` needs SpacePy.
+`rbsp` extra. `05` also needs `goes`, and `06` needs SpacePy. Sections 7 and 8 of `05` use
+SpacePy too, and take about 25 minutes the first time.
 For a fully self-contained,
 no-network version of the parallel-sweep mechanics (synthetic FEDU/drivers),
 see [`examples/run_parallel_sweep.py`](examples/run_parallel_sweep.py) below.
@@ -454,6 +513,10 @@ python examples/run_parallel_sweep.py
 
 # September 2017 with real data (downloads about 3 GB the first time)
 python examples/september_2017.py
+
+# The same storm with GOES at its real L* and a last closed drift shell
+# (needs SpacePy; about 25 minutes the first time)
+python examples/goes_drift_shell.py
 
 # Test suite (unit tests, a Method-of-Manufactured-Solutions convergence
 # check against the production solver, and plotting smoke tests)

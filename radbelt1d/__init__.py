@@ -89,7 +89,7 @@ from .viz import (
 from .load_rbsp import (initial_condition_from_rbsp,
                         rbsp_boundary_series)
 from .fixed_mu import (initial_condition_fixed_mu,
-                       fixed_mu_boundary_series, fixed_mu_boundary,
+                       fixed_mu_boundary_series, fixed_mu_boundary, moving_boundary,
                        fixed_mu_energy,
                        mu_from_energy, fedu_psd_at_mu)
 
@@ -100,7 +100,7 @@ try:  # single source of truth is pyproject.toml; resolved once installed
     from importlib.metadata import version as _version, PackageNotFoundError as _PNF
     __version__ = _version("radbelt1d")
 except _PNF:  # running from a source tree without installation
-    __version__ = "2.2.0+local"
+    __version__ = "2.3.0+local"
 
 __all__ = [
     # diffusion coefficients (the plug-point)
@@ -174,6 +174,7 @@ __all__ = [
     "initial_condition_fixed_mu",
     "fixed_mu_boundary_series",
     "fixed_mu_boundary",
+    "moving_boundary",
     "fixed_mu_energy",
     "mu_from_energy",
     "fedu_psd_at_mu",

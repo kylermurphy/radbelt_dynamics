@@ -129,7 +129,8 @@ class RadialDiffusionSolver:
               f_inner: float = 0.0,
               f_outer_func: Optional[DriverValue] = None,
               source_func: Optional[SourceFunc] = None,
-              store_every: int = 1, apply_mp_shadow: bool = True) -> dict:
+              store_every: int = 1, apply_mp_shadow: bool = True,
+              L_outer_func: Optional[DriverValue] = None) -> dict:
         """Integrate the radial diffusion equation forward in time.
 
         Parameters
@@ -163,6 +164,11 @@ class RadialDiffusionSolver:
             (:func:`radbelt1d.physics.magnetopause_loss`) during each step.
             While the outer boundary itself is shadowed, ``f_outer_func`` is
             ignored and the boundary is zero.
+        L_outer_func : float or callable, optional
+            L* at which ``f_outer_func`` was measured, vs time, for a boundary
+            that moves (:func:`radbelt1d.fixed_mu.moving_boundary`). Grid points
+            at or beyond it are held at the boundary value. Beyond the grid, the
+            last point is used, as without it. Shadowing takes precedence.
 
         Returns
         -------
@@ -208,6 +214,8 @@ class RadialDiffusionSolver:
         drivers_stored = {name: np.full(len(store_idx), value)
                           for name, value in env0.items()}
 
+        L_outer_func = (None if L_outer_func is None
+                        else _as_time_function(L_outer_func))
         L_int = self.L[1:-1]
 
         for n in range(N_steps):
@@ -227,6 +235,17 @@ class RadialDiffusionSolver:
             else:
                 shadowed = np.zeros(self.N_L, dtype=bool)
 
+            # Grid points outside a moving boundary take its value.
+            held = np.zeros(self.N_L, dtype=bool)
+            if L_outer_func is not None:
+                L_b = float(L_outer_func(t_mid))
+                if not L_b > self.L[1]:
+                    raise ValueError(f"the outer boundary is at L* = {L_b:.2f} at "
+                                     f"t = {t_mid:.2f} days, inside the grid's "
+                                     f"inner edge")
+                held = (self.L >= L_b) & ~shadowed
+                f[held] = f_outer_func(t_n)
+
             A_band, (B_sub, B_main, B_sup), s_minus, s_plus = self._coefficients(env)
 
             f_int = f[1:-1]
@@ -245,12 +264,13 @@ class RadialDiffusionSolver:
             if source_func is not None:
                 rhs += self.dt * source_func(L_int, t_mid)
 
-            # Replace the equations of shadowed interior points with f = 0.
-            shadowed_int = shadowed[1:-1]
-            A_band[1, shadowed_int] = 1.0
-            A_band[0, 1:][shadowed_int[:-1]] = 0.0
-            A_band[2, :-1][shadowed_int[1:]] = 0.0
-            rhs[shadowed_int] = 0.0
+            # Replace the equations of fixed interior points: f = 0 where
+            # shadowed, f = the boundary value outside a moving boundary.
+            fixed = (shadowed | held)[1:-1]
+            A_band[1, fixed] = 1.0
+            A_band[0, 1:][fixed[:-1]] = 0.0
+            A_band[2, :-1][fixed[1:]] = 0.0
+            rhs[fixed] = np.where(held[1:-1], f_R_new, 0.0)[fixed]
 
             f_new_int = np.maximum(solve_banded((1, 1), A_band, rhs), 0.0)
 

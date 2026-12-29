@@ -187,25 +187,41 @@ def fixed_mu_boundary(fedu, L_bnd, mu, t0_doy, *, tol=0.1, smooth_hours=3.0,
     return build_boundary(ts, smooth_hours=smooth_hours)
 
 
+def _flux_at_energies(energy, flux, E):
+    """:func:`_flux_at_energy` for every record at once (one E per record)."""
+    energy, flux, E = (np.asarray(a, float) for a in (energy, flux, E))
+    order = np.argsort(energy)
+    energy, flux = energy[order], flux[:, order]
+    good = np.isfinite(flux) & (flux > 0) & (energy > 0)
+    below = good & (energy <= E[:, None])
+    above = good & (energy >= E[:, None])
+    ok = below.any(axis=1) & above.any(axis=1) & (good.sum(axis=1) >= 2)
+    lo = energy.size - 1 - np.argmax(below[:, ::-1], axis=1)
+    hi = np.argmax(above, axis=1)
+    out, k = np.full(E.size, np.nan), np.where(ok)[0]
+    lo, hi = lo[k], hi[k]
+    x0, x1 = np.log10(energy[lo]), np.log10(energy[hi])
+    y0, y1 = np.log10(flux[k, lo]), np.log10(flux[k, hi])
+    w = np.where(hi > lo, (np.log10(E[k]) - x0) / np.where(hi > lo, x1 - x0, 1.0),
+                 0.0)
+    out[k] = 10.0 ** (y0 + w * (y1 - y0))
+    return out
+
+
 def fedu_psd_at_mu(fedu, mu):
     """PSD at fixed mu, 90 deg, for every FEDU record -> (doy, L, psd).
 
     The comparison-panel analogue of the IC: at each record's L, read the
-    90-deg flux at E(L) and convert f = j/p^2. Use this to plot the RBSP data
-    in the same PSD-at-mu space as the model. (Loops over all records, so it
-    takes a few seconds over a full 6-month set.)
+    90-deg flux at E(L) and convert f = j/p^2. Use this to plot spacecraft data
+    in the same PSD-at-mu space as the model.
     """
     from .boundary import flux_to_psd
-    doy, L_star, energy, flux = fedu["doy"], fedu["L_star"], fedu["energy"], fedu["flux"]
-    psd = np.full(doy.size, np.nan)
-    for k in range(doy.size):
-        Lk = L_star[k]
-        if not np.isfinite(Lk):
-            continue
-        Ek = float(fixed_mu_energy(Lk, mu))
-        jk = _flux_at_energy(energy, flux[k], Ek)
-        if np.isfinite(jk) and jk > 0:
-            psd[k] = float(flux_to_psd(np.array([jk]), E_MeV=Ek, delta_E_MeV=1.0)[0])
+    doy, L_star = np.asarray(fedu["doy"]), np.asarray(fedu["L_star"], float)
+    known = np.isfinite(L_star) & (L_star > 0)
+    doy, L_star = doy[known], L_star[known]
+    E = fixed_mu_energy(L_star, mu)
+    j = _flux_at_energies(fedu["energy"], np.asarray(fedu["flux"])[known], E)
+    psd = flux_to_psd(j, E_MeV=E)
     good = np.isfinite(psd)
     return doy[good], L_star[good], psd[good]
 

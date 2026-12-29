@@ -191,3 +191,24 @@ def run_mu_sweep(fedu, mu_list, driver_data, models, *,
     for mu in by_mu:
         by_mu[mu].sort(key=lambda p: order.get(p[0], 99))
     return by_mu
+
+
+def sweep_result(by_mu, mu, model, driver_data=None) -> dict:
+    """Return one run of :func:`run_mu_sweep` in the form ``solve`` returns.
+
+    The plotting and comparison functions take this form. ``t`` counts days
+    from the start of the run. Pass the sweep's ``driver_data`` to include the
+    drivers, which the magnetopause and lifetime plots need.
+    """
+    runs = {key: rest for key, *rest in by_mu[mu]}
+    if model not in runs:
+        raise KeyError(f"no {model!r} run at mu={mu}; have {sorted(runs)}")
+    doy, L, f = runs[model]
+    t = np.asarray(doy) - doy[0]
+    drivers = {}
+    for name, (when, values) in (driver_data or {}).items():
+        when, values = np.asarray(when, float), np.asarray(values, float)
+        good = np.isfinite(values)
+        drivers[name] = np.interp(doy, when[good], values[good])
+    return {"t": t, "L": L, "f": f, "drivers": drivers,
+            "Kp": drivers.get("Kp", np.full(t.size, np.nan))}

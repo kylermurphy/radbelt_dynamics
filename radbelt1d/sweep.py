@@ -78,11 +78,11 @@ def _dispatch(tasks, n_jobs, verbose):
 def run_mu_sweep(fedu, mu_list, driver_data, models, *,
                  solver_kw, boundary_L, t_total, doy_start, epoch,
                  boundary_tol=0.1, store_every=4, n_jobs=-1, verbose=10,
-                 loss_model="kp"):
+                 loss_model="kp", boundary_fedu=None):
     """Run the fixed-mu model for each mu across `models`, in parallel.
 
     For each mu this builds the fixed-mu (90 deg) initial condition and a
-    fixed-mu RBSP-FEDU boundary at ``boundary_L`` (at energy E(boundary_L, mu)),
+    fixed-mu boundary at ``boundary_L`` (at energy E(boundary_L, mu)),
     then dispatches every (mu, model) solve to worker processes.
 
     Parameters
@@ -106,7 +106,7 @@ def run_mu_sweep(fedu, mu_list, driver_data, models, *,
     solver_kw : dict
         ``dict(L_min, L_max, N_L, dt_hours)``; ``L_max`` should equal ``boundary_L``.
     boundary_L : float
-        Outer-boundary L (RBSP FEDU sampled near here for each mu).
+        Outer-boundary L (flux is sampled near here for each mu).
     t_total : float
         Simulation length in days.
     doy_start : float
@@ -125,6 +125,10 @@ def run_mu_sweep(fedu, mu_list, driver_data, models, *,
         ``"kp"`` (default) uses the solver's loss model, which gives every
         ``mu`` the same lifetimes. ``"energy"`` uses
         :class:`radbelt1d.losses.EnergyDependentLoss` for each ``mu``.
+    boundary_fedu : SpacecraftFlux, optional
+        Take the boundary from this spacecraft instead of ``fedu``, for example
+        archived GOES data (:mod:`radbelt1d.data_loader.goes_archive`) with
+        ``boundary_L=6.6``. The initial condition still comes from ``fedu``.
 
     Returns
     -------
@@ -155,13 +159,19 @@ def run_mu_sweep(fedu, mu_list, driver_data, models, *,
 
     L_grid = np.linspace(solver_kw["L_min"], solver_kw["L_max"], solver_kw["N_L"])
     mu_list = list(mu_list)
+    if boundary_fedu is None:
+        boundary_fedu = fedu
+    elif boundary_fedu.get("year") != fedu.get("year"):
+        raise ValueError("fedu and boundary_fedu must count days from the "
+                         "same year")
+    source = ", ".join(getattr(boundary_fedu, "sources", ["RBSP"]))
 
     tasks = []
     for mu in mu_list:
         f0 = initial_condition_fixed_mu(fedu, L_grid, mu, doy_start)
         bnd_doy, bnd_flux, E_bnd = fixed_mu_boundary_series(
-            fedu, boundary_L, mu, tol=boundary_tol)
-        label = (f"RBSP 90deg FEDU @ L={boundary_L:g}, "
+            boundary_fedu, boundary_L, mu, tol=boundary_tol)
+        label = (f"{source} 90deg FEDU @ L={boundary_L:g}, "
                  f"E={E_bnd:.2f} MeV (mu={mu:.0f})")
         for model in models:
             tasks.append(dict(mu=mu, model_key=model, f0=f0,

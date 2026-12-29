@@ -269,24 +269,43 @@ class OMNIData:
         matching the same pattern :mod:`radbelt1d.sweep` uses for its own
         driver interpolators.
         """
-        values = self.fields[field_name]
+        return self._interpolator(self.fields[field_name])
+
+    def _interpolator(self, values: NDArray) -> Callable[[float], float]:
+        """Interpolate *values* in ``t_days``, ignoring non-finite samples."""
         t_days = self.t_days
         finite = np.isfinite(values)
         t_clean, v_clean = t_days[finite], values[finite]
         return lambda t, _t=t_clean, _v=v_clean: float(np.interp(t, _t, _v))
 
-    def drivers(self, use_dst_as_sym_h: bool = True) -> dict[str, DriverValue]:
+    @property
+    def kp_max24(self) -> NDArray:
+        """Largest Kp of the previous 24 hours, for the plasmapause model."""
+        t, kp = self.t_days, self.fields["kp"]
+        first = np.searchsorted(t, t - 1.0 - 1e-9)
+        out = np.full(t.size, np.nan)
+        for i, a in enumerate(first):
+            window = kp[a:i + 1]
+            if np.isfinite(window).any():
+                out[i] = np.nanmax(window)
+        return out
+
+    def drivers(self, use_dst_as_sym_h: bool = True,
+                include_kp_max24: bool = False) -> dict[str, DriverValue]:
         """Build ``{name: callable(t_days) -> float}`` for ``solver.solve(drivers=...)``.
 
         Always includes ``Kp``, ``Bz``, ``V``, ``Pdyn``. If
         ``use_dst_as_sym_h`` (default), also includes ``Sym_H`` built from
         hourly ``Dst`` -- see the module docstring's caveat: this is an
-        approximation, not the true 1-min Sym-H index.
+        approximation, not the true 1-min Sym-H index. ``include_kp_max24``
+        adds ``Kp_max24``, which :func:`radbelt1d.losses.plasmapause_L` uses.
         """
         out = {name: self._interp(field_name)
                for name, field_name in _DRIVER_FIELD_MAP.items()}
         if use_dst_as_sym_h:
             out["Sym_H"] = self._interp("dst")
+        if include_kp_max24:
+            out["Kp_max24"] = self._interpolator(self.kp_max24)
         return out
 
     @property
@@ -297,7 +316,8 @@ class OMNIData:
                 / 86400.0 + 1.0)
 
     def driver_arrays(self, use_dst_as_sym_h: bool = True, *,
-                      time_axis: str = "elapsed"
+                      time_axis: str = "elapsed",
+                      include_kp_max24: bool = False
                       ) -> dict[str, tuple[NDArray, NDArray]]:
         """Build ``{name: (time, values)}``, the drivers as raw arrays.
 
@@ -312,6 +332,8 @@ class OMNIData:
                for name, field_name in _DRIVER_FIELD_MAP.items()}
         if use_dst_as_sym_h:
             out["Sym_H"] = (t, self.fields["dst"])
+        if include_kp_max24:
+            out["Kp_max24"] = (t, self.kp_max24)
         return out
 
     @classmethod

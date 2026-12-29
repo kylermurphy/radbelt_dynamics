@@ -261,3 +261,14 @@ def test_sweep_rejects_drivers_on_the_wrong_time_axis():
         run_mu_sweep({}, [500.0], {"Kp": (np.arange(30.0), np.ones(30))},
                      ["ozeke"], solver_kw={}, boundary_L=5.5, t_total=30.0,
                      doy_start=244.0, epoch=None)
+
+
+def test_omnidata_kp_max24_looks_back_one_day():
+    t = np.arange(72) / 24.0
+    kp = np.ones(72)
+    kp[10] = 7.0
+    omni = OMNIData(time=np.zeros(72), epoch=datetime(2017, 1, 1), t_days=t,
+                    fields={"kp": kp})
+    assert (omni.kp_max24[:10] == 1.0).all()
+    assert (omni.kp_max24[10:35] == 7.0).all()
+    assert (omni.kp_max24[35:] == 1.0).all()

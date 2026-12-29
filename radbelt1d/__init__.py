@@ -37,10 +37,18 @@ from .diffusion import (
 )
 from .physics import (
     loss_timescale,
+    magnetopause_limit,
     magnetopause_loss,
+    shue_standoff,
     initial_condition_gaussian,
     initial_condition_powerlaw,
     kp_profile_storm,
+)
+from .losses import (
+    EnergyDependentLoss,
+    chorus_lifetime,
+    hiss_lifetime,
+    plasmapause_L,
 )
 from .boundary import (
     BoundaryCondition,
@@ -84,7 +92,13 @@ __all__ = [
     "model_label",
     # physics setup
     "loss_timescale",
+    "magnetopause_limit",
     "magnetopause_loss",
+    "shue_standoff",
+    "EnergyDependentLoss",
+    "chorus_lifetime",
+    "hiss_lifetime",
+    "plasmapause_L",
     "initial_condition_gaussian",
     "initial_condition_powerlaw",
     "kp_profile_storm",

@@ -69,8 +69,9 @@ class RadialDiffusionSolver:
         See :mod:`radbelt1d.diffusion`.
     loss_model : callable, optional
         ``tau(L, drivers) -> ndarray`` in days. Defaults to
-        :func:`radbelt1d.physics.loss_timescale`. Return ``inf`` everywhere to
-        disable losses.
+        :func:`radbelt1d.physics.loss_timescale`, which does not depend on
+        energy; :class:`radbelt1d.losses.EnergyDependentLoss` does. Return
+        ``inf`` everywhere to disable losses.
     """
 
     def __init__(self, L_min: float = 1.0, L_max: float = 7.0, N_L: int = 121,
@@ -166,8 +167,9 @@ class RadialDiffusionSolver:
         Returns
         -------
         dict
-            Keys ``'t'`` (days), ``'L'``, ``'f'`` (N_times x N_L), and ``'Kp'``
-            (the Kp at each stored time if present in the drivers, else NaN).
+            Keys ``'t'`` (days), ``'L'``, ``'f'`` (N_times x N_L), ``'Kp'``
+            (the Kp at each stored time if present in the drivers, else NaN)
+            and ``'drivers'`` (``{name: value at each stored time}``).
         """
         f0 = np.asarray(f0, dtype=float)
         if f0.shape != (self.N_L,):
@@ -203,6 +205,8 @@ class RadialDiffusionSolver:
         f_stored[0] = f
         t_stored[0] = 0.0
         Kp_stored[0] = env0.get("Kp", np.nan)
+        drivers_stored = {name: np.full(len(store_idx), value)
+                          for name, value in env0.items()}
 
         L_int = self.L[1:-1]
 
@@ -260,5 +264,8 @@ class RadialDiffusionSolver:
                 f_stored[k] = f
                 t_stored[k] = t_np1
                 Kp_stored[k] = env.get("Kp", np.nan)
+                for name, value in env.items():
+                    drivers_stored[name][k] = value
 
-        return {"t": t_stored, "L": self.L.copy(), "f": f_stored, "Kp": Kp_stored}
+        return {"t": t_stored, "L": self.L.copy(), "f": f_stored,
+                "Kp": Kp_stored, "drivers": drivers_stored}

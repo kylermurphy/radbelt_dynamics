@@ -18,6 +18,7 @@ Lyons, L. R., & Thorne, R. M. (1973). JGR, 78(13), 2142-2149.
 Shprits, Y. Y., et al. (2008). JASTP, 70, 1694.
 Carpenter, D. L., & Anderson, R. R. (1992). JGR, 97(A2), 1097.
 Shue, J.-H., et al. (1997). JGR, 102(A5), 9497-9511.
+Shue, J.-H., et al. (1998). JGR, 103(A8), 17691-17700.
 """
 
 from __future__ import annotations
@@ -40,6 +41,9 @@ def loss_timescale(L: ArrayLike, drivers: Drivers) -> NDArray[np.floating]:
 
     If you drive D_LL purely by solar-wind features (no Kp), either also supply
     ``Kp`` for this loss model, or pass a custom ``loss_model`` to the solver.
+
+    The lifetime is the same at every energy. For lifetimes that depend on
+    energy use :class:`radbelt1d.losses.EnergyDependentLoss`.
     """
     L = np.asarray(L, dtype=float)
     Kp = require_driver(drivers, "Kp", "loss_timescale")
@@ -52,17 +56,36 @@ def loss_timescale(L: ArrayLike, drivers: Drivers) -> NDArray[np.floating]:
     return tau
 
 
+def magnetopause_limit(drivers: Drivers) -> float:
+    """Largest L* that is not shadowed in the model: ``11.0 - 0.8 Kp``, >= 6.
+
+    This is the limit :func:`magnetopause_loss` applies. It depends on Kp only.
+    Compare it with :func:`shue_standoff`.
+    """
+    Kp = require_driver(drivers, "Kp", "magnetopause_limit")
+    return max(11.0 - 0.8 * Kp, 6.0)
+
+
+def shue_standoff(Pdyn: ArrayLike, Bz: ArrayLike) -> NDArray[np.floating]:
+    """Subsolar magnetopause distance (Earth radii), Shue et al. (1998).
+
+    ``Pdyn`` is in nPa and ``Bz`` (GSM) in nT. This is a distance, not an L*:
+    the last closed drift shell usually lies inside it. The solver does not use
+    it; it is provided for plots and for comparison with the model's limit.
+    """
+    Pdyn, Bz = np.asarray(Pdyn, float), np.asarray(Bz, float)
+    return ((10.22 + 1.29 * np.tanh(0.184 * (Bz + 8.14)))
+            * Pdyn ** (-1.0 / 6.6))
+
+
 def magnetopause_loss(L: ArrayLike, f: NDArray[np.floating],
                       drivers: Drivers) -> NDArray[np.floating]:
     """Magnetopause shadowing: zero ``f`` beyond the last closed drift shell.
 
-    Reads ``drivers['Kp']`` and uses a simplified Shue et al. (1997) standoff,
-    ``L_max = 11.0 - 0.8 Kp`` (floored at 6.0). ``f`` is modified in place.
+    The limit is :func:`magnetopause_limit`. ``f`` is modified in place.
     """
     L = np.asarray(L, dtype=float)
-    Kp = require_driver(drivers, "Kp", "magnetopause_loss")
-    L_max = max(11.0 - 0.8 * Kp, 6.0)
-    f[L > L_max] = 0.0
+    f[L > magnetopause_limit(drivers)] = 0.0
     return f
 
 

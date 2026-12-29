@@ -27,7 +27,9 @@ and calling :func:`build_boundary` — the protocol and physics are shared.
 
 Physical units
 --------------
-  Flux   : electrons / (cm² s sr)     [integral or differential at E_MeV]
+  Flux   : electrons / (cm² s sr MeV) [differential, at E_MeV]
+           electrons / (cm² s sr)     [integral; needs delta_E_MeV]
+           Energy flux must be divided by energy first: radbelt1d.units
   Energy : MeV
   PSD    : (c/MeV/cm)³  = (MeV/c)⁻² cm⁻³   [standard radiation belt units]
   L*     : dimensionless (Roederer)
@@ -105,12 +107,14 @@ def flux_to_psd(j: ArrayLike, E_MeV: float = 2.0,
     Parameters
     ----------
     j : array_like
-        Electron flux in electrons / (cm² s sr) [integral or differential].
+        Differential flux in electrons / (cm² s sr MeV), or integral flux in
+        electrons / (cm² s sr). A flux per keV must be multiplied by 1000.
     E_MeV : float
         Representative energy (MeV) used for the momentum calculation.
     delta_E_MeV : float
-        Effective energy width (MeV); use 1 MeV for the GOES >2 MeV channel
-        as a first-order approximation.
+        1 for differential flux. For an integral channel, the width that turns
+        it into differential flux: about 0.28 MeV for GOES >2 MeV (measured;
+        see :data:`radbelt1d.data_loader.goes.GT2MEV_WIDTH_MEV`).
 
     Returns
     -------

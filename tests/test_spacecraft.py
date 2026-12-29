@@ -205,12 +205,17 @@ def test_goes_download_picks_the_days_asked_for(tmp_path, monkeypatch):
     root = "GOES-R/GOES-16/SEISS/mpsh-l2-avg5m_science/2018/01/"
     keys = [f"{root}sci_mpsh-l2-avg5m_g16_d201801{d:02d}_v2-0-3.nc"
             for d in range(1, 6)]
+    mag = "GOES-R/GOES-16/MAG/magn-l2-avg1m"
+    keys += [f"{mag}/2018/01/dn_magn-l2-avg1m_g16_d201801{d:02d}_v2-0-0.nc"
+             for d in range(1, 6)]
+    keys += [f"{mag}_science/2018/01/sci_magn-l2-avg1m_g16_d20180103_v0-0-1.nc"]
     fetched = []
 
     def fetch(url, path, hours, binary=False, label=""):
         path.parent.mkdir(parents=True, exist_ok=True)
         if "list-type" in url:
-            text = "".join(f"<Key>{k}</Key>" for k in keys)
+            text = "".join(f"<Key>{k}</Key>" for k in keys
+                           if k.startswith(url.split("prefix=")[1]))
             path.write_text(text)
             return text
         fetched.append(url)
@@ -222,14 +227,17 @@ def test_goes_download_picks_the_days_asked_for(tmp_path, monkeypatch):
                             np.ones((3, ENERGY.size)), "GOES-16", 2018))
     span = (datetime(2018, 1, 2), datetime(2018, 1, 4))
     d = goes_archive.download_goes_range(*span, 16, cache_dir=tmp_path)
-    assert [u.split("_d")[-1][:8] for u in fetched] == [
-        "20180102", "20180103", "20180104"]
+    names = [u.rsplit("/", 1)[-1] for u in fetched]
+    assert [n.split("_d")[-1][:8] for n in names] == [
+        "20180102", "20180103", "20180104"] * 2
+    # The field files: science quality where it exists, else operational.
+    assert [n.split("_")[0] for n in names[3:]] == ["dn", "sci", "dn"]
     assert np.allclose(d["doy"], [2.5, 3.5])        # t_end is 4 Jan 00:00
 
     keys.clear()
     with pytest.raises(RuntimeError, match="no GOES-16 files"):
         goes_archive.download_goes_range(*span, 16, cache_dir=tmp_path)
-    assert not list(tmp_path.glob("_index*"))       # empty answer not cached
+    assert not list(tmp_path.glob("_index_g16*"))  # empty answer not cached
     with pytest.raises(ValueError, match="needs kp"):
         goes_archive.download_goes_range(*span, 16, lstar="T89")
     with pytest.raises(ValueError, match="GOES-16 to GOES-19"):

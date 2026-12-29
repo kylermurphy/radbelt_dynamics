@@ -159,6 +159,30 @@ f0 = initial_condition_fixed_mu(both, solver.L, mu, doy_start)
 bc = fixed_mu_boundary(goes, L_bnd=6.6, mu=mu, t0_doy=doy_start)
 ```
 
+Flux must be **differential particle flux**, electrons / (cm^2 s sr MeV). Some
+missions publish energy flux, integral flux or flux per keV instead. Pass the
+file's own unit text to `radbelt1d.units.to_differential_flux`, which converts
+what can be converted and refuses the rest. The units of every product used here,
+and how the physics was checked, are in
+[`docs/verification.md`](docs/verification.md).
+
+### Magnetic field
+
+`mu` depends on the magnetic field, so the loaders also fetch the field each
+spacecraft measured: EMFISIS on the Van Allen Probes and the magnetometer on GOES-16
+to GOES-19. The model is for electrons that mirror at the magnetic equator, and the
+spacecraft is usually a few degrees off it, so the measurement is mapped there. The
+Van Allen Probes use the model field ratio in the MagEIS files, GOES a dipole ratio.
+The result is `data["B"]` (gauss), used by every fixed-`mu` function.
+Records without a measured field are left out, not filled from the dipole. For GOES
+it also picks the telescope that looks closest to 90 degrees from the field.
+
+- `measured_field=False` in the download functions, or `data.without_field()`, goes
+  back to the dipole.
+- NOAA calls the GOES-16 field before 29 August 2018, which includes the September
+  2017 example, unvalidated. Contact the instrument team before publishing with it.
+- The model's own `mu` to energy step for losses still uses the dipole.
+
 ## Electron losses
 
 | Model | Depends on | Use |
@@ -222,10 +246,10 @@ within a factor of 2), as the range over `mu` = 500, 1000, 2000 and 4000 MeV/G:
 
 | Boundary | Loss model | Brautigam & Albert | Ozeke | Murphy 2023 |
 |----------|------------|-----------|-------|-------------|
-| RBSP-B, L* 5.5 | Kp only | 176-294 | 335-501 | 660-932 |
-| RBSP-B, L* 5.5 | energy-dependent | 62-104 | 84-115 | 91-199 |
-| GOES-16, L* 6.6 | Kp only | 598-1343 | 1550-3562 | 1535-4633 |
-| GOES-16, L* 6.6 | energy-dependent | 164-338 | 279-668 | 406-745 |
+| RBSP-B, L* 5.5 | Kp only | 112-314 | 222-526 | 429-949 |
+| RBSP-B, L* 5.5 | energy-dependent | 54-140 | 54-146 | 65-140 |
+| GOES-16, L* 6.6 | Kp only | 666-2695 | 1774-6691 | 1522-8855 |
+| GOES-16, L* 6.6 | energy-dependent | 252-596 | 657-969 | 509-1041 |
 
 - Energy-dependent losses have the lower error in all 24 pairs of runs.
 - The RBSP-B rows are not an independent test, because the boundary comes from the
@@ -233,8 +257,8 @@ within a factor of 2), as the range over `mu` = 500, 1000, 2000 and 4000 MeV/G:
   initial condition.
 - The GOES-16 runs come out too low. Much of that is the Kp-only shadowing limit:
   switching shadowing off (`apply_mp_shadow=False`) with Brautigam & Albert and
-  energy-dependent loss raises the correlation from 0.67 to 0.93 at `mu` = 1000,
-  and cuts the error from 338% to 230%.
+  energy-dependent loss raises the correlation from 0.62 to 0.90 at `mu` = 1000,
+  and cuts the error from 482% to 264%.
 - This is one storm. It does not rank the `D_LL` models in general.
 
 ## Real space-weather drivers: `radbelt1d.data_loader.omni`
@@ -362,6 +386,7 @@ submodules are re-exported at the top level — import them explicitly.
 | `radbelt1d.boundary` | Boundary-condition protocol, flux↔PSD conversion, satellite-agnostic `TimeSeries`/`build_boundary` |
 | `radbelt1d.losses` | Energy-dependent chorus and hiss lifetimes, plasmapause |
 | `radbelt1d.spacecraft` | `SpacecraftFlux`, the common format for flux data, and `combine` |
+| `radbelt1d.units` | Converts a stated flux unit to differential flux per MeV |
 | `radbelt1d.metrics` | `compare` a run with data, skill scores, persistence baseline |
 | `radbelt1d.viz` | Plotting (see the table above) |
 | `radbelt1d.load_rbsp` | RBSP FESA physics: initial condition / boundary series from an already-loaded FESA dict |

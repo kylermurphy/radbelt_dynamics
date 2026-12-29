@@ -19,6 +19,9 @@ Usage:
 import glob
 import numpy as np
 
+from ..units import energy_to_MeV, to_differential_flux
+from .rbsp_fedu import REPT_INTEGRAL_FROM_MEV, _units
+
 
 def load_rbsp_fesa(pattern, target_E_MeV, year):
     import cdflib
@@ -36,14 +39,19 @@ def load_rbsp_fesa(pattern, target_E_MeV, year):
             cdf = cdflib.CDF(f)
             fesa = np.asarray(cdf.varget("FESA"), dtype=float)        # (time, nE)
             energy = np.asarray(cdf.varget("FESA_Energy"), dtype=float)
-            e1d = energy if energy.ndim == 1 else energy[0]           # band centres (MeV)
+            e1d = energy if energy.ndim == 1 else energy[0]           # band centres
+            e1d = energy_to_MeV(e1d, _units(cdf, "FESA_Energy", "MeV"))
+            # The last two REPT channels are integral, in other units.
+            e1d = np.where(e1d < REPT_INTEGRAL_FROM_MEV, e1d, np.inf)
             if e_idx is None:                                         # pick once, near 2 MeV
                 e_idx = int(np.argmin(np.abs(e1d - target_E_MeV)))
                 e_actual = float(e1d[e_idx])
             t = np.asarray(cdflib.cdfepoch.to_datetime(cdf.varget("Epoch")),
                            dtype="datetime64[s]")
             t_all.append(t)
-            flux_all.append(fesa[:, e_idx])
+            flux_all.append(to_differential_flux(
+                fesa[:, e_idx], e_actual,
+                _units(cdf, "FESA", "1/(cm^2 s sr MeV)")))
             L_all.append(np.asarray(cdf.varget("L"), dtype=float))
             Ls_all.append(np.asarray(cdf.varget("L_star"), dtype=float))
             mlt_all.append(np.asarray(cdf.varget("MLT"), dtype=float))

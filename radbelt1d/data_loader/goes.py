@@ -84,6 +84,11 @@ GOES_LONGITUDES: dict[int, float] = {
     19: -75.2,    # GOES-East  (operational)
 }
 
+#: Integral >2 MeV flux divided by differential flux at 2 MeV, in MeV. Median of
+#: 37 days of GOES-16 MPS-HI data (Sep 2017, Mar 2018), which measures both; 80%
+#: of days with flux above 100 lie between 0.24 and 0.35.
+GT2MEV_WIDTH_MEV = 0.28
+
 #: SWPC JSON base URL.
 _SWPC_BASE = "https://services.swpc.noaa.gov/json"
 
@@ -193,7 +198,9 @@ def download_differential_electrons(
     -------
     channels : dict
         ``{channel_name: {'times': ndarray, 'flux': ndarray,
-                           'energy': str}}``
+                           'energy': str}}``. The flux is differential
+        particle flux, electrons / (cm^2 s sr keV), so multiply by 1000 before
+        :func:`radbelt1d.boundary.flux_to_psd`.
     """
     if period not in _DIFFERENTIAL_URLS:
         raise ValueError(f"period must be one of {list(_DIFFERENTIAL_URLS)}; "
@@ -456,7 +463,7 @@ class GOESBoundary:
             cls,
             period: str = "7d",
             E_MeV: float = 2.0,
-            delta_E_MeV: float = 1.0,
+            delta_E_MeV: float = GT2MEV_WIDTH_MEV,
             L_outer: float = L_GEO,
             smooth_hours: float = 1.0,
             compute_lstar: bool = False,
@@ -474,7 +481,9 @@ class GOESBoundary:
         E_MeV : float
             Representative energy (MeV) for flux → PSD conversion.
         delta_E_MeV : float
-            Effective energy width for the integral channel (default 1 MeV).
+            Integral flux / differential flux at ``E_MeV``, i.e. the
+            e-folding energy of the spectrum. The default, 0.28 MeV, is
+            measured (:data:`GT2MEV_WIDTH_MEV`).
         L_outer : float
             Solver outer boundary L*. Used for L*-aware mapping when
             ``compute_lstar=True``.

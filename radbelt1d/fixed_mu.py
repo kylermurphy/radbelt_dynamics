@@ -13,6 +13,10 @@ Physics (90 deg, dipole):
     (pc)^2 = 2 * m0c2 * B(L) * mu          mu in MeV/G,  m0c2 = 0.511 MeV
     E(L)  = sqrt(m0c2^2 + (pc)^2) - m0c2   kinetic energy [MeV]
 
+That is the energy in a dipole, which the model itself uses. For spacecraft data
+the same relation is applied with the field the spacecraft measured, mapped to
+the magnetic equator, when the data hold one (:func:`record_energy`).
+
 At each L you read the 90-degree flux at E(L) and convert f = j / p^2 (via the
 package's flux_to_psd at that local energy). Because E(L) sweeps a wide range,
 you need MagEIS + REPT FEDU (pitch-angle-resolved, Level-3) merged onto one
@@ -37,6 +41,29 @@ def fixed_mu_energy(L_star, mu):
     """Kinetic energy [MeV] of a 90-deg electron with invariant mu [MeV/G] at L."""
     pc2 = 2.0 * M0C2 * dipole_B(L_star) * mu          # (pc)^2 in MeV^2
     return np.sqrt(M0C2 ** 2 + pc2) - M0C2
+
+
+def record_energy(data, mu):
+    """Kinetic energy [MeV] of an equatorially mirroring electron, per record.
+
+    The first invariant is ``p^2 / (2 m B)`` with the field where the electron
+    mirrors, here the magnetic equator (K = 0). If the data hold a measured
+    field, mapped to the equator (``data["B"]``, gauss), that is used, and records where it is missing give NaN and drop out. They are not
+    filled from the dipole, which would mix two different ``mu``. A spacecraft
+    that measured no field at all uses the dipole at its L*. To force the dipole
+    for everything, pass ``data.without_field()``.
+    """
+    L_star = np.asarray(data["L_star"], float)
+    B = np.array(dipole_B(np.where(L_star > 0, L_star, np.nan)))
+    measured = data.get("B")
+    if measured is not None:
+        measured = np.asarray(measured, float)
+        source = np.asarray(data.get("source", np.zeros(L_star.size)))
+        for name in np.unique(source):
+            mine = source == name
+            if np.isfinite(measured[mine]).any():
+                B[mine] = measured[mine]
+    return np.sqrt(M0C2 ** 2 + 2.0 * M0C2 * B * mu) - M0C2
 
 
 def mu_from_energy(E_MeV, L_star):
@@ -97,7 +124,7 @@ def initial_condition_fixed_mu(fedu, L_star_grid, mu, t0_doy,
                                bin_width=0.1, floor_frac=1e-3, lookback_days=1.0):
     """f0 (PSD on L_grid) at fixed mu [MeV/G], 90 deg, from the last FEDU half orbit.
 
-    For each sample in the pass: E = fixed_mu_energy(L, mu), read the 90-deg
+    For each sample in the pass: E = record_energy(fedu, mu), read the 90-deg
     flux at E, convert f = j/p^2 at that energy. Bin in L, interpolate onto the
     grid, log-linearly extrapolate the top.
     """
@@ -115,11 +142,12 @@ def initial_condition_fixed_mu(fedu, L_star_grid, mu, t0_doy,
                 near.size > 1 and np.ptp(L_star[near]) > 0.5
                 and np.abs(doy[near] - t0_doy).min() <= lookback_days):
             mask[near] = True
-    Lp, Fp = L_star[mask], flux[mask]
+    Lp, Fp, Ep = L_star[mask], flux[mask], record_energy(fedu, mu)[mask]
 
     L_pts, psd_pts = [], []
-    for Lk, spec in zip(Lp, Fp):
-        Ek = float(fixed_mu_energy(Lk, mu))
+    for Lk, spec, Ek in zip(Lp, Fp, Ep):
+        if not np.isfinite(Ek):
+            continue
         jk = _flux_at_energy(energy, spec, Ek)
         if not np.isfinite(jk) or jk <= 0:
             continue
@@ -151,22 +179,32 @@ def initial_condition_fixed_mu(fedu, L_star_grid, mu, t0_doy,
 
 
 def fixed_mu_boundary_series(fedu, L_bnd, mu, tol=0.1):
-    """Boundary flux time series at L=L_bnd, energy = fixed_mu_energy(L_bnd, mu).
+    """Boundary flux time series at L=L_bnd and fixed mu.
 
-    Returns (doy, flux, E_bnd). Because L_bnd is fixed, the boundary energy is a
-    single value -- pass E_bnd to flux_to_psd when building the boundary.
+    Returns (doy, flux, E_bnd); ``flux_to_psd(flux, E_MeV=E_bnd)`` is the PSD.
+    With a dipole field the energy is ``fixed_mu_energy(L_bnd, mu)`` throughout.
+    With a measured field it differs between records. ``E_bnd`` is then the
+    median, and each flux is scaled by ``p^2(E_bnd) / p^2(E)`` so that the same
+    call still gives the right PSD.
     """
+    from .boundary import flux_to_psd, psd_to_flux
     doy, L_star, energy, flux = fedu["doy"], fedu["L_star"], fedu["energy"], fedu["flux"]
     E_bnd = float(fixed_mu_energy(L_bnd, mu))
     sel = np.abs(L_star - L_bnd) <= tol
-    d_out, j_out = [], []
-    for dk, spec in zip(doy[sel], flux[sel]):
-        jk = _flux_at_energy(energy, spec, E_bnd)
+    # At the boundary itself, not at the record's L*, when the dipole is used.
+    at_bnd = {**fedu, "L_star": np.full(len(doy), float(L_bnd))}
+    E_all = record_energy(at_bnd, mu)
+    d_out, j_out, E_out = [], [], []
+    for dk, spec, Ek in zip(doy[sel], flux[sel], E_all[sel]):
+        jk = _flux_at_energy(energy, spec, Ek) if np.isfinite(Ek) else np.nan
         if np.isfinite(jk) and jk > 0:
-            d_out.append(dk); j_out.append(jk)
+            d_out.append(dk); j_out.append(jk); E_out.append(Ek)
     if len(d_out) < 5:
         raise ValueError(f"too few boundary samples near L={L_bnd} at E={E_bnd:.2f} MeV")
-    d_out, j_out = np.array(d_out), np.array(j_out)
+    d_out, j_out, E_out = np.array(d_out), np.array(j_out), np.array(E_out)
+    if np.ptp(E_out) > 1e-9:
+        E_bnd = float(np.median(E_out))
+        j_out = psd_to_flux(flux_to_psd(j_out, E_MeV=E_out), E_MeV=E_bnd)
     o = np.argsort(d_out)
     return d_out[o], j_out[o], E_bnd
 
@@ -211,15 +249,15 @@ def _flux_at_energies(energy, flux, E):
 def fedu_psd_at_mu(fedu, mu):
     """PSD at fixed mu, 90 deg, for every FEDU record -> (doy, L, psd).
 
-    The comparison-panel analogue of the IC: at each record's L, read the
-    90-deg flux at E(L) and convert f = j/p^2. Use this to plot spacecraft data
+    The comparison-panel analogue of the IC: at each record, read the 90-deg
+    flux at the energy from :func:`record_energy` and convert f = j/p^2. Use this to plot spacecraft data
     in the same PSD-at-mu space as the model.
     """
     from .boundary import flux_to_psd
     doy, L_star = np.asarray(fedu["doy"]), np.asarray(fedu["L_star"], float)
-    known = np.isfinite(L_star) & (L_star > 0)
-    doy, L_star = doy[known], L_star[known]
-    E = fixed_mu_energy(L_star, mu)
+    E = record_energy(fedu, mu)
+    known = np.isfinite(L_star) & (L_star > 0) & np.isfinite(E)
+    doy, L_star, E = doy[known], L_star[known], E[known]
     j = _flux_at_energies(fedu["energy"], np.asarray(fedu["flux"])[known], E)
     psd = flux_to_psd(j, E_MeV=E)
     good = np.isfinite(psd)

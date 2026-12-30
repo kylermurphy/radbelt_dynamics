@@ -13,6 +13,7 @@ solver. The answer is compared, in absolute units, with an exact solution.
   shares no code or constants with the package.
 """
 
+import inspect
 import sys
 import types
 
@@ -101,7 +102,11 @@ def equator_over_probe(doy):
     return 0.8 + 0.2 * np.cos(2 * np.pi * (doy - 1.0) / 0.45)
 
 
-def fly_van_allen_probe(monkeypatch, mageis_units="per keV", field=None):
+MAGEIS_FILE = "rbspb_rel03_ect-mageis-l3_20170101_v7.0.0.cdf"
+
+
+def fly_van_allen_probe(monkeypatch, mageis_units="per keV", field=None,
+                        **load_kw):
     """Four days of MagEIS and REPT files, each in its own units.
 
     With ``field`` (equatorial field / dipole, a function of day of year),
@@ -125,7 +130,7 @@ def fly_van_allen_probe(monkeypatch, mageis_units="per keV", field=None):
     orbit = {"Epoch": doy, "L_star": L, "FEDU_Alpha": alpha}
     model = 1.1e9 * B_SURFACE / L ** 3
     files = {
-        "mageis": ({**orbit, "B_Eq": model,
+        MAGEIS_FILE: ({**orbit, "B_Eq": model,
                     "B_Calc": model / equator_over_probe(doy),
                     "FEDU_Energy": E_mag * 1e3,
                     "FEDU_CORR": publish(j_mag, E_mag)[:, None] * pitch},
@@ -149,8 +154,8 @@ def fly_van_allen_probe(monkeypatch, mageis_units="per keV", field=None):
                             {"Magnitude": "nT"})
     make_cdf(monkeypatch, files)
     return rbsp_fedu.load_rbsp_fedu(
-        ["mageis"], ["rept"], 2017,
-        field_files=None if field is None else ["emfisis"])
+        [MAGEIS_FILE], ["rept"], 2017,
+        **{"field_files": None if field is None else ["emfisis"], **load_kw})
 
 
 def goes_equator_over_satellite():
@@ -272,6 +277,38 @@ def test_psd_does_not_follow_the_probe_away_from_the_magnetic_equator(
     assert np.std(off(data)) < 0.03
     data["B"] = data["B"] / ratio                   # the field at the probe
     assert np.std(off(data)) > 0.2
+
+
+def test_files_on_disk_fetch_the_measured_field_by_default(monkeypatch):
+    asked = []
+
+    def one_day(instrument, day, cache_dir, cache_hours, probe):
+        asked.append((instrument, f"{day:%Y%m%d}", probe))
+        return "emfisis"
+
+    monkeypatch.setattr(rbsp_fedu, "_download_one_day", one_day)
+    given = fly_van_allen_probe(monkeypatch, field=weak_field)
+    assert not asked
+    fetched = fly_van_allen_probe(monkeypatch, field=weak_field,
+                                  field_files="download")
+    assert asked == [("emfisis", "20170101", "b")]
+    np.testing.assert_array_equal(fetched["B"], given["B"])
+    default = inspect.signature(rbsp_fedu.load_rbsp_fedu).parameters
+    assert default["field_files"].default == "download"
+
+
+def test_a_field_that_cannot_be_fetched_is_an_error_not_a_dipole(monkeypatch):
+    def offline(*args):
+        raise OSError("offline")
+
+    monkeypatch.setattr(rbsp_fedu, "_download_one_day", offline)
+    with pytest.raises(RuntimeError, match="field_files=None"):
+        rbsp_fedu._fetch_field_files([MAGEIS_FILE])
+    with pytest.raises(ValueError, match="cannot tell the probe and day"):
+        rbsp_fedu._fetch_field_files(["mine.cdf"])
+    with pytest.raises(ValueError, match="both probes"):
+        rbsp_fedu._fetch_field_files(
+            [MAGEIS_FILE, MAGEIS_FILE.replace("rbspb", "rbspa")])
 
 
 def test_no_model_field_means_no_mapped_field(monkeypatch):
@@ -397,7 +434,7 @@ def test_zero_counts_stay_low_and_the_lowest_rept_channel_stops_at_2_8(
         return dict(doy=doy, L_star=L, energy=E, flux=flux)
 
     monkeypatch.setattr(rbsp_fedu, "_load_instrument", instrument)
-    d = rbsp_fedu.load_rbsp_fedu("m", "r", 2017)
+    d = rbsp_fedu.load_rbsp_fedu("m", "r", 2017, field_files=None)
     assert np.all(d["flux"][20:280, 4] == 0.0)
     assert np.isnan(d["flux"][:150, 2]).all()
     assert np.isfinite(d["flux"][:, 3]).all()

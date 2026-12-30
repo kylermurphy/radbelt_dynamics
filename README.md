@@ -39,7 +39,7 @@ solar-wind-driven form of Murphy et al. (2023).
 Requires Python ≥ 3.9.
 
 ```bash
-git clone https://github.com/jonnyrae/radbelt_dynamics.git
+git clone https://github.com/kylermurphy/radbelt_dynamics.git
 cd radbelt_dynamics
 pip install -e .
 ```
@@ -54,15 +54,14 @@ if they're missing:
 | `.[rbsp]`  | `cdflib`   | Loading Van Allen Probes (RBSP) ECT-REPT / MagEIS CDF data (`radbelt1d.data_loader.rbsp_fesa`, `radbelt1d.data_loader.rbsp_fedu`) |
 | `.[goes]`  | `requests`, `h5py` | Downloading real-time GOES electron flux / Kp from NOAA SWPC (`radbelt1d.data_loader.goes`), reading archived GOES-16 to GOES-19 files (`radbelt1d.data_loader.goes_archive`), and faster downloads generally (`radbelt1d.data_loader.omni`/`rbsp_fedu` fall back to `urllib` without it) |
 | `.[sweep]` | `joblib`   | Parallel multi-core `mu` sweeps (`radbelt1d.sweep`); falls back to `concurrent.futures` if not installed |
+| `.[lstar]` | `spacepy`  | L* and the last closed drift shell in a magnetic field model (`radbelt1d.drift_shell`, `radbelt1d.data_loader.goes`, `radbelt1d.data_loader.goes_archive`) |
 | `.[dev]`   | `pytest`   | Running the test suite |
 
-Accurate L* at the GOES position additionally requires
-[SpacePy/IRBEM](https://spacepy.github.io/) (`pip install spacepy`), which
-has its own build requirements and isn't listed as a pip extra here; without
-it, `radbelt1d.data_loader.goes` falls back to the L* = 6.6 dipole
-approximation.
+[SpacePy](https://spacepy.github.io/), in the `lstar` extra, has its own build
+requirements, so it is the one most likely to need extra setup. Without it,
+`radbelt1d.data_loader.goes` falls back to the L* = 6.6 dipole approximation.
 
-Install everything at once for development:
+Install everything else at once for development (add `lstar` for SpacePy):
 
 ```bash
 pip install -e ".[dev,rbsp,goes,sweep]"
@@ -181,6 +180,9 @@ it also picks the telescope that looks closest to 90 degrees from the field.
 
 - `measured_field=False` in the download functions, or `data.without_field()`, goes
   back to the dipole.
+- `load_rbsp_fedu`, for Van Allen Probe files already on disk, downloads the matching
+  field files too (about 1 MB per day). Pass your own as `field_files=[...]`, or
+  `field_files=None` for the dipole without any download.
 - NOAA calls the GOES-16 field before 29 August 2018, which includes the September
   2017 example, unvalidated. Contact the instrument team before publishing with it.
 - The model's own `mu` to energy step for losses still uses the dipole.

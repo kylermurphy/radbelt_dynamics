@@ -153,7 +153,7 @@ def test_rept_is_not_interpolated_across_a_missing_day(monkeypatch):
                     flux=np.ones((doy.size, 2)))
 
     monkeypatch.setattr(rbsp_fedu, "_load_instrument", instrument)
-    d = rbsp_fedu.load_rbsp_fedu("m", "r", 2017)
+    d = rbsp_fedu.load_rbsp_fedu("m", "r", 2017, field_files=None)
     middle = (d["doy"] > 245.05) & (d["doy"] < 245.95)
     assert np.isnan(d["flux"][middle, 2:]).all()
     assert np.isfinite(d["flux"][middle, :2]).all()

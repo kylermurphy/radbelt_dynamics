@@ -13,12 +13,52 @@ dictionaries of earlier versions both keep working.
 
 from __future__ import annotations
 
+import warnings
 from typing import Optional
 
 import numpy as np
 from numpy.typing import NDArray
 
 _PER_RECORD = ("doy", "L_star", "source", "B")
+
+
+class MissingFieldWarning(UserWarning):
+    """Particle data are used without the magnetic field measured with them."""
+
+
+def warn_no_field(source, reason, stacklevel=3):
+    """Warn that ``mu`` will be converted with a dipole field for ``source``."""
+    warnings.warn(f"{source}: no measured magnetic field ({reason}), so mu uses "
+                  f"a dipole field", MissingFieldWarning, stacklevel=stacklevel)
+
+
+def fetch_field_days(one_day, days, source):
+    """Fetch the field files of several days, with a warning for missing ones.
+
+    ``one_day(day)`` returns a path, or None if the archive has no file. Returns
+    the paths found. It stops trying after two failed downloads in a row.
+    """
+    files, missing, reason, failed = [], [], "no file in the archive", 0
+    for day in days:
+        path = None
+        if failed < 2:
+            try:
+                path = one_day(day)
+                failed = 0
+            except (OSError, RuntimeError) as exc:
+                failed += 1
+                reason = f"download failed: {exc}"
+        if path is None:
+            missing.append(f"{day:%Y-%m-%d}")
+        else:
+            files.append(path)
+    if not files:
+        warn_no_field(source, reason, stacklevel=5)
+    elif missing:
+        warnings.warn(f"{source}: no measured magnetic field on "
+                      f"{', '.join(missing)} ({reason}), so fixed-mu results "
+                      f"leave those days out", MissingFieldWarning, stacklevel=4)
+    return files
 
 
 class SpacecraftFlux(dict):
@@ -98,7 +138,11 @@ class SpacecraftFlux(dict):
                               self["B"][mask])
 
     def without_field(self) -> "SpacecraftFlux":
-        """Return a copy with no measured field, so ``mu`` uses the dipole."""
+        """Return a copy with no measured field, so ``mu`` uses the dipole.
+
+        Gives a :class:`MissingFieldWarning`, like every other way to go without.
+        """
+        warn_no_field(", ".join(self.sources), "without_field() was called")
         return SpacecraftFlux(self["doy"], self["L_star"], self["energy"],
                               self["flux"], self["source"], self["year"])
 

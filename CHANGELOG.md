@@ -4,8 +4,8 @@ What changed, why, and how it was checked. Newest first.
 
 ## 2.3.0 (unreleased)
 
-Defaults are unchanged: runs that do not ask for the new options give the same
-results as 2.2.0.
+Runs that do not ask for the new options give the same results as 2.2.0, except
+for Van Allen Probe and GOES files loaded from disk (see Fixed).
 
 ### Added
 
@@ -37,6 +37,19 @@ GOES-boundary runs of September 2017 came out far too low. Two causes were suspe
   Kp limit 136% and no limit 104%. That is why the Kp limit stays the default.
 
 This is one storm. `docs/verification.md` has the limits of the method.
+
+### Fixed
+
+- **Van Allen Probe and GOES files loaded from disk use the measured magnetic field.**
+  `load_rbsp_fedu` and `load_goes_mps` used a dipole unless they were given
+  `field_files`, while the download functions used the measured field, so the same
+  data gave different PSD. They now download the matching field files (about 1 MB per
+  day). `field_files=None` gives the dipole.
+- **Going without the measured field always gives a `MissingFieldWarning`**: when you
+  choose the dipole, when the field can't be downloaded, and when there are no files.
+  A failed field download no longer stops the download functions.
+- README: the install steps clone this repository, and list the `lstar` extra.
+- `CITATION.cff` has the same version as the package.
 
 ### How it was checked
 

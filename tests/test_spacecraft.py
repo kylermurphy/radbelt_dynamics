@@ -109,8 +109,8 @@ def test_probe_option_downloads_the_named_probe(tmp_path, monkeypatch):
         return None if (probe, instrument) == ("a", "mageis") else tmp_path
 
     monkeypatch.setattr(rbsp_fedu, "_download_one_day", one_day)
-    monkeypatch.setattr(rbsp_fedu, "load_rbsp_fedu",
-                        lambda *a, source, **k: orbit(source))
+    monkeypatch.setattr(rbsp_fedu, "_merge_fedu",
+                        lambda m, r, y, prefer, source, field: orbit(source))
     span = (datetime(2017, 9, 1), datetime(2017, 9, 2))
 
     def load(**kw):
@@ -153,7 +153,7 @@ def test_rept_is_not_interpolated_across_a_missing_day(monkeypatch):
                     flux=np.ones((doy.size, 2)))
 
     monkeypatch.setattr(rbsp_fedu, "_load_instrument", instrument)
-    d = rbsp_fedu.load_rbsp_fedu("m", "r", 2017)
+    d = rbsp_fedu.load_rbsp_fedu("m", "r", 2017, field_files=None)
     middle = (d["doy"] > 245.05) & (d["doy"] < 245.95)
     assert np.isnan(d["flux"][middle, 2:]).all()
     assert np.isfinite(d["flux"][middle, :2]).all()
@@ -192,7 +192,7 @@ def test_goes_archive_units_fill_flags_and_averaging(tmp_path):
     assert raw["energy"][0] == pytest.approx(0.075)         # MeV
     assert np.nanmin(raw["flux"]) == pytest.approx(-1e3)    # negatives kept
 
-    d = goes_archive.load_goes_mps([path], satellite=16)
+    d = goes_archive.load_goes_mps([path], satellite=16, field_files=None)
     assert np.allclose(d["flux"][:, 0], [2e3, 4e3, 6e3])    # per MeV
     assert np.allclose(d["doy"], 1.0 + np.array([0.5, 2.5, 3.5]) / 24)
     assert d.sources == ["GOES-16"] and d["year"] == 2018
@@ -221,7 +221,7 @@ def test_goes_download_picks_the_days_asked_for(tmp_path, monkeypatch):
         fetched.append(url)
 
     monkeypatch.setattr(goes_archive, "fetch_cached", fetch)
-    monkeypatch.setattr(goes_archive, "load_goes_mps",
+    monkeypatch.setattr(goes_archive, "_load_goes",
                         lambda *a: SpacecraftFlux(
                             [2.5, 3.5, 4.5], [6.6] * 3, ENERGY,
                             np.ones((3, ENERGY.size)), "GOES-16", 2018))

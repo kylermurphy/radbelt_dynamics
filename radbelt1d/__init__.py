@@ -93,7 +93,7 @@ from .fixed_mu import (initial_condition_fixed_mu,
                        fixed_mu_energy,
                        mu_from_energy, fedu_psd_at_mu)
 
-from .spacecraft import SpacecraftFlux, combine
+from .spacecraft import MissingFieldWarning, SpacecraftFlux, combine
 from .sweep import run_mu_sweep, sweep_result
 
 try:  # single source of truth is pyproject.toml; resolved once installed
@@ -179,6 +179,7 @@ __all__ = [
     "mu_from_energy",
     "fedu_psd_at_mu",
     # common spacecraft format
+    "MissingFieldWarning",
     "SpacecraftFlux",
     "combine",
     # parallel sweep

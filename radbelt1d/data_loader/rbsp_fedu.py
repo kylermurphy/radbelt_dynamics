@@ -5,9 +5,9 @@ RBSP ECT MagEIS+REPT FEDU (pitch-angle-resolved, Level-3) loader.
 Two ways to get a merged, 90-degree FEDU spectrum (see :func:`load_rbsp_fedu`
 for the returned shape):
 
-* **Local files already on disk** -- :func:`load_rbsp_fedu` (unchanged
-  behaviour/signature from before this module existed), given glob patterns
-  for each instrument.
+* **Local files already on disk** -- :func:`load_rbsp_fedu`, given glob patterns
+  for each instrument. The magnetometer files for the same days (about 1 MB each)
+  are downloaded unless you pass your own, so that both ways give the same result.
 * **Download on demand** -- :func:`download_rbsp_fedu_range`, which fetches
   (and locally caches) the needed daily CDFs directly from NASA SPDF, then
   calls the same merge logic.
@@ -102,7 +102,8 @@ from typing import Iterable, Optional, Union
 
 import numpy as np
 
-from ..spacecraft import SpacecraftFlux, combine, regrid_energy
+from ..spacecraft import (SpacecraftFlux, combine, fetch_field_days,
+                          regrid_energy, warn_no_field)
 from ..units import energy_to_MeV, to_differential_flux
 from ._cache import default_cache_dir
 from ._http import fetch_cached
@@ -283,8 +284,36 @@ def _load_equator_ratio(files_or_pattern, year):
     return doy[order], ratio[order]
 
 
+def _fetch_field_files(mageis_files, source):
+    """Download the EMFISIS files for the probe and days of some MagEIS files.
+
+    Both are read from the standard file names, so these are the files that
+    :func:`download_rbsp_fedu_range` would use, from the same cache. Without them
+    the result is empty and there is a warning.
+    """
+    files = (sorted(glob.glob(mageis_files, recursive=True))
+             if isinstance(mageis_files, str) else list(mageis_files))
+    names = [_MAGEIS_NAME.match(Path(str(f)).name) for f in files]
+    probes = {m["probe"] for m in names if m}
+    if None in names or len(probes) != 1:
+        warn_no_field(source, "the MagEIS file names do not give one probe and "
+                              "the days; pass field_files=[...]", stacklevel=4)
+        return []
+    days = [datetime.strptime(d, "%Y%m%d") for d in sorted({m["date"]
+                                                            for m in names})]
+    return _fetch_emfisis(days, *probes, default_cache_dir("rbsp_fedu_cache"),
+                          _CACHE_HOURS, source)
+
+
+def _fetch_emfisis(days, probe, cache_dir, cache_hours, source):
+    """EMFISIS files of one probe for ``days``; warns about missing ones."""
+    return fetch_field_days(
+        lambda day: _download_one_day("emfisis", day, cache_dir, cache_hours,
+                                      probe), days, source)
+
+
 def load_rbsp_fedu(mageis_glob, rept_glob, year, prefer="mageis",
-                   source="RBSP", field_files=None):
+                   source="RBSP", field_files="download"):
     """Merged 90-deg FEDU spectrum from MagEIS (FEDU_CORR) + REPT (FEDU).
 
     *mageis_glob*/*rept_glob* are each either a glob pattern (str) matching
@@ -296,10 +325,27 @@ def load_rbsp_fedu(mageis_glob, rept_glob, year, prefer="mageis",
     sample within half an hour its bins are NaN. *source* names the spacecraft.
     *field_files* are EMFISIS Level-3 magnetometer files (any coordinates) for
     the same days. With them the result holds ``B``, the measured field mapped to
-    the magnetic equator, which is then used to turn ``mu`` into energy.
+    the magnetic equator, which is then used to turn ``mu`` into energy. The
+    default, ``"download"``, fetches them (about 1 MB per day, cached), as
+    :func:`download_rbsp_fedu_range` does, so the same data give the same PSD
+    either way. It needs the standard MagEIS file names. ``None`` uses a dipole
+    field instead and needs no network. Whenever the dipole is used, for this or
+    any other reason, there is a :class:`~radbelt1d.spacecraft.MissingFieldWarning`.
     'prefer' sets which instrument wins the overlap ('mageis' -> crossover at
     MagEIS's top valid bin; 'rept' -> REPT from its bottom).
     """
+    if isinstance(field_files, str):
+        if field_files != "download":
+            raise ValueError("field_files must be a list of files, 'download' "
+                             "or None")
+        field_files = _fetch_field_files(mageis_glob, source)
+    elif not field_files:
+        warn_no_field(source, "field_files is empty")
+    return _merge_fedu(mageis_glob, rept_glob, year, prefer, source, field_files)
+
+
+def _merge_fedu(mageis_glob, rept_glob, year, prefer, source, field_files):
+    """:func:`load_rbsp_fedu` once the field files are known."""
     mag = _load_instrument(mageis_glob, "FEDU_CORR", "keV", year)
     rep = _load_instrument(rept_glob,   "FEDU",      "MeV", year)
 
@@ -347,6 +393,15 @@ def load_rbsp_fedu(mageis_glob, rept_glob, year, prefer="mageis",
     if field_files:
         B = (field_at(base_doy, *_load_field(field_files, year))
              * _load_equator_ratio(mageis_glob, year)[1])
+        whole_days = np.floor(base_doy)
+        empty = np.setdiff1d(whole_days, whole_days[np.isfinite(B)])
+        if not np.isfinite(B).any():
+            warn_no_field(source, "the field files hold no usable values at these "
+                                  "times")
+        elif empty.size:
+            print(f"  {source}: no measured field on day of year "
+                  f"{', '.join(f'{d:.0f}' for d in empty)}; fixed-mu results "
+                  f"leave those records out")
     return SpacecraftFlux(base_doy, base_L_star, energy, flux, source=source,
                           year=year, B=B)
 
@@ -368,6 +423,10 @@ _FILENAME_PATTERN = {
     "emfisis": r"rbsp-{probe}_magnetometer_4sec-gse_emfisis-l3_{date}"
                r"_v[\d.]+\.cdf",
 }
+#: Standard MagEIS Level-3 file name, for reading the probe and the day.
+_MAGEIS_NAME = re.compile(r"rbsp(?P<probe>[ab])_.*mageis.*_(?P<date>\d{8})_v")
+#: Downloaded files are fetched again after this long.
+_CACHE_HOURS = 24.0 * 30
 _FEDU_VAR = {"rept": "FEDU", "mageis": "FEDU_CORR"}
 _ENERGY_UNIT = {"rept": "MeV", "mageis": "keV"}
 #: Rough per-day file size (MB), only used to size the max_days warning message.
@@ -428,7 +487,7 @@ def _download_one_day(instrument: str, day, cache_dir: Path,
 
 def download_rbsp_fedu_range(t_start: datetime, t_end: datetime,
                              cache_dir: Optional[Union[str, Path]] = None,
-                             cache_hours: float = 24.0 * 30,
+                             cache_hours: float = _CACHE_HOURS,
                              max_days: int = 31,
                              prefer: str = "mageis",
                              probe: str = "b",
@@ -455,7 +514,8 @@ def download_rbsp_fedu_range(t_start: datetime, t_end: datetime,
     *measured_field* (default) also fetches the EMFISIS magnetometer data, about
     1 MB per day, so that ``mu`` uses the field the spacecraft measured, mapped
     to the magnetic equator (see the module docstring). Records with no field within a minute are left out of fixed-``mu`` results. With
-    ``False`` the dipole at each record's L* is used.
+    ``False``, or if the field can't be downloaded, the dipole at each record's
+    L* is used and there is a warning.
 
     Returns the same :class:`~radbelt1d.spacecraft.SpacecraftFlux` as
     :func:`load_rbsp_fedu`, ready for
@@ -488,15 +548,12 @@ def download_rbsp_fedu_range(t_start: datetime, t_end: datetime,
     loaded = []
     for p in probe:
         files = {"mageis": [], "rept": []}
-        if measured_field:
-            files["emfisis"] = []
         for day in _daterange(t_start, t_end):
             for instrument, found in files.items():
                 path = _download_one_day(instrument, day, cache_dir,
                                          cache_hours, p)
                 if path is not None:
                     found.append(path)
-        field_files = files.pop("emfisis", [])
         missing = [name for name, found in files.items() if not found]
         if missing:
             message = (f"no {' or '.join(missing)} FEDU files for "
@@ -508,15 +565,19 @@ def download_rbsp_fedu_range(t_start: datetime, t_end: datetime,
         print(f"  RBSP-{p.upper()} FEDU: {len(files['mageis'])} MagEIS + "
               f"{len(files['rept'])} REPT days, "
               f"{t_start.date()} .. {t_end.date()}")
-        loaded.append(load_rbsp_fedu(files["mageis"], files["rept"],
-                                     t_start.year, prefer=prefer,
-                                     source=f"RBSP-{p.upper()}",
-                                     field_files=field_files))
+        source = f"RBSP-{p.upper()}"
         if measured_field:
+            field_files = _fetch_emfisis(list(_daterange(t_start, t_end)), p,
+                                         cache_dir, cache_hours, source)
+        else:
+            field_files = []
+            warn_no_field(source, "measured_field=False")
+        loaded.append(_merge_fedu(files["mageis"], files["rept"], t_start.year,
+                                  prefer, source, field_files))
+        if field_files:
             lost = np.isnan(loaded[-1]["B"]).mean()
-            print(f"  RBSP-{p.upper()} measured field: "
-                  + (f"missing for {100 * lost:.1f}% of records" if field_files
-                     else "no files, so mu will use the dipole"))
+            print(f"  {source} measured field: missing for {100 * lost:.1f}% of "
+                  f"records")
     if not loaded:
         raise RuntimeError(f"no RBSP FEDU files found in [{t_start}, {t_end}]")
     return combine(*loaded)

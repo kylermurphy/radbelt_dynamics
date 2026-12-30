@@ -43,7 +43,8 @@ Choices and limits
 * **Field quality.** NOAA's science-quality field files start on 2018-08-29.
   Before that only operational files exist. NOAA calls those unvalidated and asks
   users to contact the instrument team before publishing with them.
-* **Without the magnetometer** (``measured_field=False``) telescope 4 is taken as
+* **Without the magnetometer** (``measured_field=False``, or no field files)
+  there is a warning, telescope 4 is taken as
   90 degrees and ``mu`` uses the dipole.
 * **Averaging.** Above about 1 MeV the background-subtracted 5-minute fluxes
   scatter around zero. They are averaged (1 hour by default) with the negative
@@ -70,7 +71,8 @@ from typing import Iterable, Optional, Union
 import numpy as np
 
 from ..boundary import L_GEO
-from ..spacecraft import SpacecraftFlux, regrid_energy
+from ..spacecraft import (SpacecraftFlux, fetch_field_days, regrid_energy,
+                          warn_no_field)
 from ..units import energy_to_MeV, to_differential_flux
 from ._cache import default_cache_dir
 from ._http import fetch_cached
@@ -188,17 +190,51 @@ def _average(doy, flux, samples, hours, start=None, n=None):
 
 def load_goes_mps(files: Iterable[Union[str, Path]], satellite: int,
                   telescope: Optional[int] = None, average_hours: float = 1.0,
-                  field_files: Optional[Iterable[Union[str, Path]]] = None,
+                  field_files: Union[str, Iterable[Union[str, Path]],
+                                     None] = "download",
                   longitude: Optional[float] = None) -> SpacecraftFlux:
     """Read daily MPS-HI files into a :class:`SpacecraftFlux` at L* = 6.6.
 
     With ``field_files`` (magnetometer files for the same days) the telescope
     nearest 90 degrees is used in every bin, unless ``telescope`` fixes one, and
     the result holds the measured field, mapped to the magnetic equator for a
-    satellite at ``longitude`` (degrees east; default its usual station). Without
-    them telescope 4 is used.
+    satellite at ``longitude`` (degrees east; default its usual station). The
+    default, ``"download"``, fetches them (about 1 MB per day, cached), as
+    :func:`download_goes_range` does, for the days in the standard file names.
+
+    ``None`` needs no network and uses telescope 4 and a dipole field. Whenever
+    that happens, for this or any other reason, there is a
+    :class:`~radbelt1d.spacecraft.MissingFieldWarning`.
     """
     files = sorted(map(str, files))
+    source = f"GOES-{satellite}"
+    if isinstance(field_files, str):
+        if field_files != "download":
+            raise ValueError("field_files must be a list of files, 'download' "
+                             "or None")
+        found = [re.search(r"_d(\d{8})_", Path(f).name) for f in files]
+        field_files = []
+        if average_hours <= 0:
+            warn_no_field(source, "it needs average_hours > 0")
+        elif None in found:
+            warn_no_field(source, "the file names do not give the days; pass "
+                                  "field_files=[...]")
+        elif files:
+            days = [datetime.strptime(m[1], "%Y%m%d") for m in found]
+            field_files = _fetch_field(satellite, sorted(set(days)),
+                                       default_cache_dir("goes_archive_cache"),
+                                       24.0 * 30)
+    else:
+        field_files = list(field_files or [])
+        if not field_files:
+            warn_no_field(source, "field_files is empty")
+    return _load_goes(files, satellite, telescope, average_hours, field_files,
+                      longitude)
+
+
+def _load_goes(files, satellite, telescope, average_hours, field_files,
+               longitude):
+    """:func:`load_goes_mps` once the field files are known."""
     if field_files and average_hours > 0:
         return _load_with_field(files, sorted(map(str, field_files)),
                                 satellite, telescope, average_hours, longitude)
@@ -310,11 +346,11 @@ def _list_month(satellite: int, year: int, month: int, cache_dir: Path,
     return keys
 
 
-def _fetch_field(satellite, t_start, t_end, cache_dir, cache_hours) -> list:
-    """Download the best magnetometer file of each day; missing days skipped."""
-    files, listing, unvalidated = [], {}, 0
-    day = t_start.date()
-    while day <= t_end.date():
+def _fetch_field(satellite, days, cache_dir, cache_hours) -> list:
+    """Download the best magnetometer file of each day; warns about missing ones."""
+    listing, unvalidated = {}, []
+
+    def one_day(day):
         for product in _FIELD_PRODUCTS:
             tag = "sci_mag_" if "_science" in product else "mag_"
             key = (tag, day.year, day.month)
@@ -325,13 +361,15 @@ def _fetch_field(satellite, t_start, t_end, cache_dir, cache_hours) -> list:
             if found:
                 path = cache_dir / found[-1].rsplit("/", 1)[-1]
                 fetch_cached(f"{_BUCKET}/{found[-1]}", path, cache_hours,
-                             binary=True, label=f"GOES-{satellite} field {day}")
-                files.append(path)
-                unvalidated += tag == "mag_"
-                break
-        day += timedelta(days=1)
+                             binary=True, label=f"GOES-{satellite} field {day:%Y-%m-%d}")
+                if tag == "mag_":
+                    unvalidated.append(day)
+                return path
+        return None
+
+    files = fetch_field_days(one_day, days, f"GOES-{satellite}")
     if unvalidated:
-        print(f"  GOES-{satellite}: {unvalidated} of {len(files)} days of "
+        print(f"  GOES-{satellite}: {len(unvalidated)} of {len(files)} days of "
               f"magnetometer data are operational files, not science quality")
     return files
 
@@ -368,7 +406,8 @@ def download_goes_range(t_start: datetime, t_end: datetime, satellite: int = 16,
     measured_field : bool
         Also fetch the GOES magnetometer data (about 1 MB per day), to choose the
         telescope nearest 90 degrees and to convert ``mu`` with the measured
-        field, mapped to the magnetic equator. ``False`` uses telescope 4 and the dipole.
+        field, mapped to the magnetic equator. ``False`` uses telescope 4 and the dipole,
+        with a warning, and so does a failed download.
     lstar : {"dipole", "OPQUIET", "T89", "T01S"}
         ``"dipole"`` sets L* = 6.6. The others are field models that SpacePy
         uses to compute it: ``"OPQUIET"`` is the one in the Van Allen Probes
@@ -417,14 +456,18 @@ def download_goes_range(t_start: datetime, t_end: datetime, satellite: int = 16,
     if not files:
         raise RuntimeError(f"no GOES-{satellite} files in [{t_start}, {t_end}]")
 
-    field_files = (_fetch_field(satellite, t_start, t_end, cache_dir,
-                                cache_hours)
-                   if measured_field and average_hours > 0 else [])
-    if measured_field and not field_files:
-        print(f"  GOES-{satellite}: no measured field, so telescope 4 and the "
-              f"dipole are used")
-    data = load_goes_mps(files, satellite, telescope, average_hours,
-                         field_files, longitude)
+    field_files = []
+    if not measured_field:
+        warn_no_field(f"GOES-{satellite}", "measured_field=False")
+    elif average_hours <= 0:
+        warn_no_field(f"GOES-{satellite}", "it needs average_hours > 0")
+    else:
+        n_days = (t_end.date() - t_start.date()).days + 1
+        field_files = _fetch_field(
+            satellite, [t_start.date() + timedelta(days=i) for i in range(n_days)],
+            cache_dir, cache_hours)
+    data = _load_goes(files, satellite, telescope, average_hours, field_files,
+                      longitude)
     t0 = np.datetime64(t_start.replace(tzinfo=None))
     t1 = np.datetime64(t_end.replace(tzinfo=None))
     data = data.select((data.time >= t0) & (data.time <= t1))

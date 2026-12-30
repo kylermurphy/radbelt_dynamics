@@ -16,17 +16,21 @@ solver. The answer is compared, in absolute units, with an exact solution.
 import inspect
 import sys
 import types
+import warnings
+from datetime import datetime
 
 import numpy as np
 import pytest
 from scipy.special import jv, yv
 
-from radbelt1d import (RadialDiffusionSolver, fixed_mu_boundary, flux_to_psd,
+from radbelt1d import (MissingFieldWarning, RadialDiffusionSolver,
+                       fixed_mu_boundary, flux_to_psd,
                        SpacecraftFlux, combine, initial_condition_fixed_mu,
                        psd_to_flux)
 from radbelt1d.data_loader import goes_archive, rbsp_fedu
 from radbelt1d.data_loader.rbsp_fesa import load_rbsp_fesa
 from radbelt1d.fixed_mu import fedu_psd_at_mu, record_energy
+from radbelt1d.spacecraft import fetch_field_days
 from radbelt1d.units import energy_to_MeV, to_differential_flux
 
 # --- physics in SI, independent of the package ----------------------------
@@ -297,18 +301,84 @@ def test_files_on_disk_fetch_the_measured_field_by_default(monkeypatch):
     assert default["field_files"].default == "download"
 
 
-def test_a_field_that_cannot_be_fetched_is_an_error_not_a_dipole(monkeypatch):
+def test_every_way_to_go_without_the_field_warns(monkeypatch):
     def offline(*args):
         raise OSError("offline")
 
     monkeypatch.setattr(rbsp_fedu, "_download_one_day", offline)
-    with pytest.raises(RuntimeError, match="field_files=None"):
-        rbsp_fedu._fetch_field_files([MAGEIS_FILE])
-    with pytest.raises(ValueError, match="cannot tell the probe and day"):
-        rbsp_fedu._fetch_field_files(["mine.cdf"])
-    with pytest.raises(ValueError, match="both probes"):
-        rbsp_fedu._fetch_field_files(
-            [MAGEIS_FILE, MAGEIS_FILE.replace("rbspb", "rbspa")])
+    with pytest.warns(MissingFieldWarning, match="offline.*dipole"):
+        data = fly_van_allen_probe(monkeypatch, field=weak_field,
+                                   field_files="download")
+    assert np.isnan(data["B"]).all()                # so the dipole is used
+    with pytest.warns(MissingFieldWarning, match="field_files is empty"):
+        fly_van_allen_probe(monkeypatch, field_files=None)
+    with pytest.warns(MissingFieldWarning, match="without_field"):
+        data.without_field()
+    for names in (["mine.cdf"],
+                  [MAGEIS_FILE, MAGEIS_FILE.replace("rbspb", "rbspa")]):
+        with pytest.warns(MissingFieldWarning, match="file names"):
+            assert rbsp_fedu._fetch_field_files(names, "RBSP") == []
+    with pytest.raises(ValueError, match="'download'"):
+        rbsp_fedu.load_rbsp_fedu("m", "r", 2017, field_files="mine.cdf")
+
+
+def test_field_files_with_nothing_usable_warn(monkeypatch):
+    monkeypatch.setattr(rbsp_fedu, "field_at",
+                        lambda doy, *a: np.full(doy.shape, np.nan))
+    with pytest.warns(MissingFieldWarning, match="no usable values"):
+        fly_van_allen_probe(monkeypatch, field=weak_field)
+
+
+def test_loading_with_the_field_does_not_warn(monkeypatch, tmp_path):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", MissingFieldWarning)
+        fly_van_allen_probe(monkeypatch, field=weak_field)
+        fly_goes(tmp_path, field=weak_field)
+
+
+def test_missing_field_days_are_named_and_an_outage_stops_the_tries():
+    days = [datetime(2017, 9, d) for d in range(1, 7)]
+    with pytest.warns(MissingFieldWarning, match="2017-09-02 .no file"):
+        assert len(fetch_field_days(
+            lambda d: None if d.day == 2 else "f", days, "X")) == 5
+    asked = []
+
+    def outage(day):
+        asked.append(day.day)
+        if day.day > 1:
+            raise OSError("down")
+        return "f"
+
+    with pytest.warns(MissingFieldWarning, match="2017-09-06 .download failed"):
+        assert fetch_field_days(outage, days, "X") == ["f"]
+    assert asked == [1, 2, 3]
+
+
+def test_goes_files_on_disk_fetch_the_measured_field_by_default(monkeypatch,
+                                                                tmp_path):
+    asked, renamed = [], []
+    given = fly_goes(tmp_path, field=weak_field)
+    for day in range(4):
+        path = tmp_path / f"sci_mpsh-l2-avg5m_g16_d2017010{day + 1}_v2-0-3.nc"
+        (tmp_path / f"d{day}.nc").rename(path)
+        renamed.append(path)
+
+    def fetch(satellite, days, cache_dir, cache_hours):
+        asked.extend(f"{d:%Y%m%d}" for d in days)
+        return [tmp_path / f"b{d.day - 1}.nc" for d in days]
+
+    monkeypatch.setattr(goes_archive, "_fetch_field", fetch)
+    fetched = goes_archive.load_goes_mps(renamed, satellite=16)
+    assert asked == ["20170101", "20170102", "20170103", "20170104"]
+    np.testing.assert_array_equal(fetched["B"], given["B"])
+    np.testing.assert_array_equal(fetched["flux"], given["flux"])
+    for kw, why in (({"field_files": None}, "field_files is empty"),
+                    ({"average_hours": 0}, "average_hours")):
+        with pytest.warns(MissingFieldWarning, match=why):
+            goes_archive.load_goes_mps(renamed, satellite=16, **kw)
+    renamed[0].rename(tmp_path / "mine.nc")
+    with pytest.warns(MissingFieldWarning, match="file names"):
+        goes_archive.load_goes_mps([tmp_path / "mine.nc"], satellite=16)
 
 
 def test_no_model_field_means_no_mapped_field(monkeypatch):

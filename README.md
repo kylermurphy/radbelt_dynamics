@@ -180,9 +180,12 @@ it also picks the telescope that looks closest to 90 degrees from the field.
 
 - `measured_field=False` in the download functions, or `data.without_field()`, goes
   back to the dipole.
-- `load_rbsp_fedu`, for Van Allen Probe files already on disk, downloads the matching
-  field files too (about 1 MB per day). Pass your own as `field_files=[...]`, or
-  `field_files=None` for the dipole without any download.
+- `load_rbsp_fedu` and `load_goes_mps`, for files already on disk, download the
+  matching field files too (about 1 MB per day). Pass your own as `field_files=[...]`,
+  or `field_files=None` for the dipole without any download.
+- Whenever a run goes ahead with the dipole, by choice or because the field could not be
+  loaded, there is a `MissingFieldWarning`. If only some days have no field, their
+  records are left out and the days are named.
 - NOAA calls the GOES-16 field before 29 August 2018, which includes the September
   2017 example, unvalidated. Contact the instrument team before publishing with it.
 - The model's own `mu` to energy step for losses still uses the dipole.
